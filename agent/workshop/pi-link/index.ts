@@ -1019,11 +1019,11 @@ export default function (pi: ExtensionAPI) {
 
   // ── Hub: handle a new client WebSocket ───────────────────────────────────
 
-  function hubHandleClient(clientWs: WebSocket) {
+  function hubHandleClient(clientWs: WebSocket, server: WebSocketServer) {
     let clientName = "";
 
     clientWs.on("message", (raw) => {
-      if (!isRuntimeLive()) return;
+      if (!isRuntimeLive() || role !== "hub" || wss !== server) return;
       const msg = safeParse(raw.toString());
       if (!msg) return;
 
@@ -1128,8 +1128,8 @@ export default function (pi: ExtensionAPI) {
     return new Promise((resolve) => {
       // Owning the HTTP server is what makes `GET /status` possible: a port-bound
       // `WebSocketServer` builds its own and answers every plain request with 426.
-      // `ws` forwards this server's `listening` and `error`, so the election below
-      // is unchanged.
+      // The election uses ws's forwarded events. HTTP errors also need a direct
+      // listener because ws detaches its forwarding listeners on close.
       const httpServer = createServer((req, res) => {
         if (req.method === "GET" && req.url === "/status") {
           res.writeHead(200, { "content-type": "application/json" });
@@ -1189,7 +1189,7 @@ export default function (pi: ExtensionAPI) {
           clientWs.close();
           return;
         }
-        hubHandleClient(clientWs);
+        hubHandleClient(clientWs, server);
       });
 
       server.on("error", (error) => {
@@ -1197,6 +1197,7 @@ export default function (pi: ExtensionAPI) {
         // warns only after checking that this attempt still owns establishment.
         settle(false, error);
       });
+      httpServer.on("error", (error) => settle(false, error));
 
       server.on("close", () => {
         // Reached when a pending server is cancelled; a no-op once established.

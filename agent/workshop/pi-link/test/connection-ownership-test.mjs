@@ -929,9 +929,21 @@ const getStatus = (http) => {
   await until(() => t.servers().length === 1, "the hub attempt");
   const http = t.httpServers()[0];
   check("11: the pending http server is open before cancellation", http.closed === false);
+  const attempt = watch(t.cmd("link-connect"));
   await t.cmd("link-disconnect");
   await tick();
   check("11: cancelConnectionAttempt closes the pending http server", http.closed === true);
+
+  // ws has detached its forwarding listener, but a queued listen error can still arrive.
+  const notesBefore = t.notes.length;
+  let thrown;
+  try { http.emit("error", new Error("EADDRINUSE after cancellation")); }
+  catch (error) { thrown = error; }
+  await tick();
+  check("11: a queued HTTP error after cancellation is handled without ws forwarding",
+    !thrown && t.servers()[0].providedServer === null, thrown?.message);
+  check("11: the cancelled attempt stays settled and the late HTTP error stays silent",
+    attempt.settled && (await t.role()) === "disconnected" && t.notes.length === notesBefore);
 }
 
 // Site 3 — an established hub disconnecting must free the port.
@@ -943,6 +955,16 @@ const getStatus = (http) => {
   check("11: disconnect closes the established http server", http.closed === true);
   check("11: disconnect closed the ws server too", server.closed === true);
   check("11: the hub is no longer serving", (await t.role()) === "disconnected");
+
+  const notesBefore = t.notes.length;
+  let thrown;
+  try { http.emit("error", new Error("late HTTP error after disconnect")); }
+  catch (error) { thrown = error; }
+  await tick();
+  check("11: a late HTTP error after established disconnect is handled without ws forwarding",
+    !thrown && server.providedServer === null, thrown?.message);
+  check("11: the late HTTP error neither restores the hub nor notifies",
+    (await t.role()) === "disconnected" && t.notes.length === notesBefore);
 }
 
 // Election: a bind failure forwarded from the provided server still falls back.
@@ -1495,6 +1517,63 @@ const establishmentWarnings = (t) =>
       JSON.stringify(t.notes));
     await t.emit("session_shutdown", { reason: "quit" });
   }
+}
+
+// ── 17. Client frames belong to the hub that accepted the socket ───────────
+
+for (const phase of ["disconnected", "replacement hub"]) {
+  const { t, server: oldServer, self } = await bootHub();
+  const stale = register(oldServer, "stale-peer");
+  // Hold the close handshake: buffered frames may arrive while the socket is CLOSING.
+  stale.close = () => { stale.closed = true; stale.readyState = 2; };
+  const unregistered = fakeIncoming();
+  oldServer.emit("connection", unregistered);
+  check(`17: ${phase}: the original hub accepted the registered peer`,
+    stale.sent.some((f) => f.type === "welcome"));
+  await t.cmd("link-disconnect");
+
+  async function reconnectHub() {
+    const connected = t.cmd("link-connect");
+    failDial(t.sockets()[1]);
+    await until(() => t.servers().length === 2, "the replacement hub");
+    t.httpServers()[1].emit("listening");
+    await connected;
+  }
+  if (phase === "replacement hub") await reconnectHub();
+
+  const notesBefore = t.notes.length;
+  const statusBefore = t.status();
+  stale.receive({
+    type: "status_update", status: { kind: "thinking", since: 1 },
+    context: { tokens: 999, contextWindow: 1000 },
+  });
+  unregistered.receive({
+    type: "register", name: "late-join", cwd: "C:/stale",
+    context: { tokens: 888, contextWindow: 1000 },
+  });
+  stale.receive({ type: "chat", to: self, content: "stale hub message" });
+  // Let any incorrectly queued chat reach the ordinary 200 ms inbox flush.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  check(`17: ${phase}: the old socket gets no welcome`, unregistered.sent.length === 0,
+    JSON.stringify(unregistered.sent));
+  check(`17: ${phase}: stale frames do not change the UI or notify`,
+    t.status() === statusBefore && t.notes.length === notesBefore, JSON.stringify(t.notes));
+  check(`17: ${phase}: stale chat is not delivered`, t.delivered.length === 0,
+    JSON.stringify(t.delivered));
+
+  if (phase === "disconnected") await reconnectHub();
+  // A fresh client's welcome exposes the full metadata maps, including entries
+  // hidden by link_list's roster filter. A first register must still be accepted.
+  const observer = register(t.servers()[1], "observer");
+  const welcome = observer.sent.find((f) => f.type === "welcome");
+  check(`17: ${phase}: only the new hub and its new client are in the roster`,
+    welcome.terminals.length === 2 && welcome.terminals.includes(self) &&
+      welcome.terminals.includes("observer"), JSON.stringify(welcome.terminals));
+  check(`17: ${phase}: old frames leave no status, cwd or context in the new hub`,
+    ["stale-peer", "late-join"].every((name) =>
+      !(name in welcome.statuses) && !(name in welcome.cwds) && !(name in welcome.contexts)),
+    JSON.stringify(welcome));
+  await t.emit("session_shutdown", { reason: "quit" });
 }
 
 // ── Teardown: every instance closes its own transports and timers ───────────

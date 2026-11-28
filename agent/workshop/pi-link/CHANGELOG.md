@@ -10,6 +10,10 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Fixed
 
+- **Late HTTP errors during hub teardown no longer escape unhandled.** The hub keeps an HTTP error listener after WebSocket server closure detaches its forwarding listeners, while retaining the WebSocket server's error handling.
+
+- **Old hub clients cannot change a disconnected or replacement hub.** Frames from a previous hub's sockets are ignored, preventing stale registrations, status updates and chats from entering the current link.
+
 - **`pi-link <name>` rejects `--agent-dir`.** This Pi flag could select a different agent profile from the one pi-link used to look up sessions. It now fails like the other managed flags, including after `--`. Use `PI_CODING_AGENT_DIR` to select a custom agent directory for both.
 
 ---
