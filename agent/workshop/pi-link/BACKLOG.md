@@ -296,32 +296,9 @@ from a resolve; and a live OMP check authorized by the owner.
 *Constraints:* no retries, arbitrary timeouts or heuristics. The evidence is
 reported source reading, not runtime: none of the three gaps was reproduced.
 
-### BL-17 — Unreachable not-found handling for the hub's own requests
-
-**Priority:** 12. **Status:** Open, optional. No operational failure observed.
-
-On the hub, `link_send` and `link_compact` call `targetNotFound()` and then route in
-the same synchronous step, and the roster that check reads is updated together with
-`hubClients`. Three branches therefore have no normal producer: the hub arm of the
-failure reason in `link_send`, the self-delivery of a synthesized `not_found`
-response to the hub's own request in `routeMessage`, and the "answered in this stack"
-case in `link_compact`. Established by reading; two reviewers found no producer.
-Note: checking `targetWs.readyState === WebSocket.OPEN` in `routeMessage()` would
-make a `CLOSING` target reachable here and invalidate the "unreachable" premise.
-
-*Outcome sought:* those three branches are removed, or their comments say they are
-defensive (or updated if `routeMessage()` checks `WebSocket.OPEN`).
-
-*Revisit when:* the routing code is next touched for another reason.
-
-*Constraints:* keep not-found routing for requests from clients, where the target can
-leave or be renamed between the client's check and the hub's routing. Keep local
-delivery to the hub of traffic received from clients, and keep `false` for a client
-whose hub connection is not open.
-
 ### BL-16 — One local rule for "the status changed"
 
-**Priority:** 13. **Status:** Open, optional. A simplification; no defect shown.
+**Priority:** 12. **Status:** Open, optional. A simplification; no defect shown.
 
 Five handlers repeat the same sequence — read the status identity, mutate, compare,
 move `stateSince`, push — and `syncCompactionStatus()` keeps a separate
@@ -341,7 +318,7 @@ stays one status.
 
 ### BL-23 — Small source cleanups
 
-**Priority:** 14. **Status:** Open, optional.
+**Priority:** 13. **Status:** Open, optional.
 
 - `flushInbox()` returns on `!ctx`, a state with no normal producer, and the function
   does not use `ctx`. `getUi()` and `isRuntimeLive()` are a different matter and stay.
@@ -360,7 +337,7 @@ stays one status.
 
 ### BL-2 — Remote model / thinking control
 
-**Priority:** 15. **Status:** Parked.
+**Priority:** 14. **Status:** Parked.
 
 A terminal cannot ask a peer to change its model or thinking level; today each
 user sets both on the terminal that owns the task.
@@ -380,7 +357,7 @@ be treated as a specification.
 
 ### BL-3 — Root / global agent across groups
 
-**Priority:** 16. **Status:** Parked.
+**Priority:** 15. **Status:** Parked.
 
 Groups isolate an agent's attention to terminals sharing its `@group`. There is no
 agent that spans them.
@@ -397,7 +374,7 @@ is an ordinary member of group `g` with an empty local part.
 
 ### BL-4 — Traffic monitor
 
-**Priority:** 17. **Status:** Parked.
+**Priority:** 16. **Status:** Parked.
 
 No terminal can observe traffic between other terminals.
 
@@ -415,7 +392,7 @@ idle-gated inbox), so it cannot be revived as written.
 
 ### BL-5 — Grouped ordering in `pi-link --status`
 
-**Priority:** 18 — low, cosmetic. **Status:** Parked.
+**Priority:** 17 — low, cosmetic. **Status:** Parked.
 
 `--status` lists every terminal of every group in one flat table.
 

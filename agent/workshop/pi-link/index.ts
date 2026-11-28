@@ -874,11 +874,15 @@ export default function (pi: ExtensionAPI) {
         return true;
       }
       const targetWs = crossGroup ? undefined : hubClientByName(msg.to);
-      if (targetWs) {
+      if (targetWs?.readyState === WebSocket.OPEN) {
         targetWs.send(JSON.stringify(msg));
         return true;
       }
-      // Target not found — send error back to sender
+      // The requester may have left or renamed while compaction was running.
+      // An undeliverable answer is not an error on the compacting terminal.
+      if (msg.type === "compact_response") return false;
+
+      // Target absent or not open — report failure back to the sender
       const errText = `Terminal "${msg.to}" not found`;
       const errorMsg: LinkMessage =
         msg.type === "compact_request"
@@ -1753,9 +1757,11 @@ export default function (pi: ExtensionAPI) {
 
       const target = `"${params.to}"`;
       if (!delivered) {
-        // The hub found no reachable target; a client's hub connection is not open.
+        // The roster check passed, but the target or hub connection is not open.
         const reason =
-          role === "hub" ? "target not found" : "connection to the link hub is not open";
+          role === "hub"
+            ? "target connection is not open"
+            : "connection to the link hub is not open";
         return textResult(`Failed to send to ${target}: ${reason}`, {
           to: params.to,
           error: "not_delivered",

@@ -10,6 +10,10 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Fixed
 
+- **The hub no longer reports a handoff to a closing connection.** `link_send` on the hub reports that the target connection is not open; compaction requests receive the existing target-not-found outcome instead of waiting for an answer that cannot arrive.
+
+- **Late compaction answers no longer cause an error on the compacting terminal.** If the requester has left, renamed or is no longer open, the hub drops the answer without sending an error back.
+
 - **Late HTTP errors during hub teardown no longer escape unhandled.** The hub keeps an HTTP error listener after WebSocket server closure detaches its forwarding listeners, while retaining the WebSocket server's error handling.
 
 - **Old hub clients cannot change a disconnected or replacement hub.** Frames from a previous hub's sockets are ignored, preventing stale registrations, status updates and chats from entering the current link.

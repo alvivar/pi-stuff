@@ -1576,6 +1576,89 @@ for (const phase of ["disconnected", "replacement hub"]) {
   await t.emit("session_shutdown", { reason: "quit" });
 }
 
+// ── 18. Routing requires an open target; orphan answers stay silent ────────
+
+{
+  const { t, server, self } = await bootHub();
+  const target = register(server, "closing");
+  const sender = register(server, "sender");
+  target.readyState = 2; // CLOSING: still in the roster until its close event.
+  const targetBefore = target.sent.length;
+  check("18: the closing target still passes the roster lookup",
+    (await t.tool("link_list")).details.terminals.includes("closing"));
+
+  const sent = await t.tool("link_send", { to: "closing", message: "cannot hand off" });
+  check("18: hub link_send reports the target connection is not open",
+    sent.details.error === "not_delivered" && sent.content[0].text ===
+      'Failed to send to "closing": target connection is not open', JSON.stringify(sent));
+  check("18: hub link_send never calls send on the closing target",
+    target.sent.length === targetBefore, JSON.stringify(target.sent));
+
+  const compact = await t.tool("link_compact", { to: "closing" });
+  const id = compact.details.id;
+  check("18: a compact request answered in this stack still returns its notification ID",
+    typeof id === "string" && !compact.details.error && compact.content[0].text.includes(`[${id}]`),
+    JSON.stringify(compact));
+  check("18: hub link_compact never calls send on the closing target",
+    target.sent.length === targetBefore, JSON.stringify(target.sent));
+
+  const senderBefore = sender.sent.length;
+  sender.receive({ type: "chat", to: "closing", content: "client chat" });
+  sender.receive({ type: "compact_request", id: "client-to-closing", to: "closing" });
+  const replies = sender.sent.slice(senderBefore);
+  const chatError = replies.find((f) => f.type === "error");
+  const compactError = replies.find((f) => f.type === "compact_response");
+  check("18: client chat to a closing target keeps the wire error",
+    chatError?.message === 'Terminal "closing" not found', JSON.stringify(replies));
+  check("18: client compact_request to a closing target keeps the not_found response",
+    compactError?.id === "client-to-closing" && compactError.from === self &&
+      compactError.to === "sender" && compactError.ok === false && compactError.reason === "not_found",
+    JSON.stringify(replies));
+  check("18: neither client request is handed to the closing socket",
+    target.sent.length === targetBefore, JSON.stringify(target.sent));
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  check("18: the hub's compact failure arrives once through its inbox",
+    t.delivered.length === 1 && t.delivered[0].content ===
+      `[Link: 1 message(s) received]\n\nlink_compact "closing" [${id}]: not done: target not found`,
+    JSON.stringify(t.delivered));
+  const deliveredBefore = t.delivered.length;
+  await t.cmd("link-disconnect");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  check("18: the synchronous answer leaves no pending request to report at disconnect",
+    t.delivered.length === deliveredBefore, JSON.stringify(t.delivered));
+}
+
+for (const state of ["open", "departed", "renamed", "closing"]) {
+  const { t, server } = await bootHub();
+  const requester = register(server, "requester");
+  const responder = register(server, "responder");
+  requester.receive({ type: "compact_request", id: "answer", to: "responder" });
+  check(`18: ${state}: the request reaches the open compact target`,
+    responder.sent.some((f) => f.type === "compact_request" && f.id === "answer"));
+
+  if (state === "departed" || state === "renamed") requester.close();
+  if (state === "closing") requester.readyState = 2;
+  // Client renaming reconnects under the new name; the outstanding answer still
+  // names the original requester, not its replacement identity.
+  const replacement = state === "renamed" ? register(server, "renamed-requester") : null;
+  const replacementBefore = replacement?.sent.length;
+  const requesterBefore = requester.sent.length;
+  const responderBefore = responder.sent.length;
+  responder.receive({ type: "compact_response", id: "answer", to: "requester", ok: true });
+
+  const answers = requester.sent.slice(requesterBefore);
+  check(`18: ${state}: the compact response only reaches an open requester`,
+    state === "open"
+      ? answers.length === 1 && answers[0].type === "compact_response" &&
+        answers[0].id === "answer" && answers[0].from === "responder" && answers[0].ok === true
+      : answers.length === 0 && replacement?.sent.length === replacementBefore,
+    JSON.stringify({ answers, replacement: replacement?.sent }));
+  check(`18: ${state}: the compact target receives no error for its answer`,
+    responder.sent.length === responderBefore, JSON.stringify(responder.sent.slice(responderBefore)));
+  await t.emit("session_shutdown", { reason: "quit" });
+}
+
 // ── Teardown: every instance closes its own transports and timers ───────────
 
 for (const { t, ctx } of booted) await t.emit("session_shutdown", { reason: "quit" }, ctx);
