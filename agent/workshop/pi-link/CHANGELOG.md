@@ -6,6 +6,14 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ---
 
+## Unreleased
+
+### Fixed
+
+- **`pi-link <name>` rejects `--agent-dir`.** This Pi flag could select a different agent profile from the one pi-link used to look up sessions. It now fails like the other managed flags, including after `--`. Use `PI_CODING_AGENT_DIR` to select a custom agent directory for both.
+
+---
+
 ## 0.7.0 — 2026-11-16
 
 ### Added

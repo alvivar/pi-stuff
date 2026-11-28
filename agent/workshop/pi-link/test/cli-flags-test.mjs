@@ -225,6 +225,20 @@ for (const [label, args] of [
     return [ok, `args: ${JSON.stringify(args)}\n  actual: exit ${r.code}, stderr=${JSON.stringify(r.stderr)}, record=${JSON.stringify(r.record)}`];
   });
 }
+// --agent-dir would make Pi use a different profile from the wrapper's lookup.
+for (const [label, args] of [
+  ["E36d: --agent-dir /x foo", ["--agent-dir", "/x", "foo"]],
+  ["E36e: foo --agent-dir /x", ["foo", "--agent-dir", "/x"]],
+  ["E36f: foo --agent-dir=/x", ["foo", "--agent-dir=/x"]],
+]) {
+  runCase(label, () => {
+    const r = run(args);
+    const ok = r.code === 1 &&
+      r.stderr.trim() === "Error: --agent-dir is managed by pi-link. Remove it." &&
+      r.record === null;
+    return [ok, `args: ${JSON.stringify(args)}\n  actual: exit ${r.code}, stderr=${JSON.stringify(r.stderr)}, record=${JSON.stringify(r.record)}`];
+  });
+}
 expectExit("E37: foo --link-name bar", ["foo", "--link-name", "bar"], 1, "--link-name is not accepted");
 
 // G. Wrapper-vs-pi flag boundaries (added per review)
@@ -242,6 +256,11 @@ for (const [label, args, error] of [
   ["G39e: foo -- --append-system-prompt -- --session-id abc", ["foo", "--", "--append-system-prompt", "--", "--session-id", "abc"], "Error: --session-id is managed by pi-link. Remove it."],
   ["G39f: foo --append-system-prompt -- -- --session-id abc", ["foo", "--append-system-prompt", "--", "--", "--session-id", "abc"], "Error: --session-id is managed by pi-link. Remove it."],
   ["G39g: foo -- -- --session-id abc", ["foo", "--", "--", "--session-id", "abc"], "Error: --session-id is managed by pi-link. Remove it."],
+  ["G39i: foo -- --agent-dir /x", ["foo", "--", "--agent-dir", "/x"], "Error: --agent-dir is managed by pi-link. Remove it."],
+  ["G39j: foo -- --agent-dir=/x", ["foo", "--", "--agent-dir=/x"], "Error: --agent-dir is managed by pi-link. Remove it."],
+  ["G39k: foo -- --append-system-prompt -- --agent-dir /x", ["foo", "--", "--append-system-prompt", "--", "--agent-dir", "/x"], "Error: --agent-dir is managed by pi-link. Remove it."],
+  ["G39l: foo --append-system-prompt -- -- --agent-dir /x", ["foo", "--append-system-prompt", "--", "--", "--agent-dir", "/x"], "Error: --agent-dir is managed by pi-link. Remove it."],
+  ["G39m: foo -- -- --agent-dir /x", ["foo", "--", "--", "--agent-dir", "/x"], "Error: --agent-dir is managed by pi-link. Remove it."],
 ]) {
   runCase(label, () => {
     const r = run(args);
@@ -252,6 +271,7 @@ for (const [label, args, error] of [
 // Only a token that is a managed flag, alone or as flag=value, is refused: a prompt
 // that begins with a flag name passes.
 expectSpawn("G39h: foo -- -- \"--session-id explained\" passes", ["foo", "--", "--", "--session-id explained"], ["--link", "--", "--session-id explained"], "foo");
+expectSpawn("G39n: foo -- -- \"--agent-dir explained\" passes", ["foo", "--", "--", "--agent-dir explained"], ["--link", "--", "--agent-dir explained"], "foo");
 expectSpawn("G40: foo (no extra args) passes only --link", ["foo"], ["--link"], "foo");
 expectSpawn("G41: PI_LINK_NAME equals the resolved name (whitespace normalized)", ["  foo  "], ["--link"], "foo");
 expectSpawn("G42: foo -a passes through to pi", ["foo", "-a"], ["--link", "-a"], "foo");
