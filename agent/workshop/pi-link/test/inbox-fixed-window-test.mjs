@@ -16,6 +16,8 @@ import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
+delete process.env.PI_LINK_NAME;
+
 const INDEX_URL = pathToFileURL(
   join(dirname(fileURLToPath(import.meta.url)), "..", "index.ts"),
 ).href;

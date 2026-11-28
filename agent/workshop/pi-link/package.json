@@ -7,6 +7,9 @@
   "bin": {
     "pi-link": "bin/pi-link.mjs"
   },
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
   "files": [
     "bin",
     "skills",

@@ -30,28 +30,9 @@ a second reviewer checked independently; BL-24 comes from the 0.7.0 review.
 `ws`, `http` and Pi modules. No live Pi, hub, browser or real socket was used for any
 of them.
 
-### BL-21 — One offline test entry point
-
-**Priority:** 1. **Status:** Open.
-
-`package.json` has no `test` script, so the five suites are run by hand, one command
-each. Four of them carry their own copy of the module-stub loader. A sixth file,
-`test/wire-dup-register-probe.mjs`, is a one-off that registers on the live hub at
-`:9900` through an absolute path into the installed packages.
-
-*Outcome sought:* one command runs every offline suite and cannot reach the live hub.
-
-*Revisit when:* a release is next prepared, or tests are added for another candidate.
-
-*Constraints:* list the suites explicitly; no glob that would capture the live probe,
-which is removed or kept clearly outside the runner. Share only the loader plumbing
-if it genuinely pays for itself: the suites' fixtures differ on purpose (self-emitting
-or test-driven transports, a simulated clock, renderer components), and one
-parameterized harness would cost them their clarity.
-
 ### BL-10 — Windows launch passes arguments through cmd.exe
 
-**Priority:** 2. **Status:** Open (parked on complexity vs. current need).
+**Priority:** 1. **Status:** Open (parked on complexity vs. current need).
 
 On Windows, `pi-link <name>` starts Pi as `cmd.exe /d /c pi …` (`runLauncher`
 in `bin/pi-link.mjs`). cmd.exe can reinterpret arguments instead of passing
@@ -77,7 +58,7 @@ PATH); it cannot assume a directly runnable `pi.js`.
 
 ### BL-1 — Routing failure visible to the sending agent
 
-**Priority:** 3. **Status:** Open, no design pinned.
+**Priority:** 2. **Status:** Open, no design pinned.
 
 A client's `link_send` reports success as soon as it writes the message to the hub
 socket; client-side delivery is optimistic by contract, and no hub receipt or
@@ -100,7 +81,7 @@ or API design is pinned by this entry.
 
 ### BL-13 — Web pages may reach the hub's WebSocket
 
-**Priority:** 4. **Status:** Open, unverified.
+**Priority:** 3. **Status:** Open, unverified.
 
 The hub's `WebSocketServer` is created without `verifyClient` and never reads the
 upgrade request's `Origin` header (`startHub`); the installed `ws` 8.21.3 consults
@@ -125,7 +106,7 @@ for the WebSocket. No tokens and no handshake extensions.
 
 ### BL-12 — A malformed frame can take down the hub
 
-**Priority:** 5. **Status:** Open, no design pinned.
+**Priority:** 4. **Status:** Open, no design pinned.
 
 The hub parses each client frame with `JSON.parse` and then reads its fields without
 checking their shape (`safeParse`, `hubHandleClient`). A `chat` with no `to`, or a
@@ -151,7 +132,7 @@ are: registration first, the authoritative `from`, groups, and unknown types ign
 
 ### BL-24 — `scanSessions` swallows non-`ENOENT` I/O errors and opens all streams in parallel
 
-**Priority:** 6. **Status:** Open.
+**Priority:** 5. **Status:** Open.
 
 In `bin/pi-link.mjs`, `scanSessions` and `loadSessionRecord` catch every per-subdir
 and per-file error silently (`catch { continue }` / `catch { return null }`), turning
@@ -177,7 +158,7 @@ libraries.
 
 ### BL-11 — Session paths resolved differently from Pi
 
-**Priority:** 7. **Status:** Open.
+**Priority:** 6. **Status:** Open.
 
 pi-link's `expandTilde` expands only `~` and `~/`. In comparisons on Windows,
 Pi 1.5 also normalized `~\`, `/c/...` and `file://` paths that pi-link left
@@ -200,7 +181,7 @@ expandTildePath") overstates the match.
 
 ### BL-19 — The wrapper's name does not survive `/new`
 
-**Priority:** 8. **Status:** Open; a decision first.
+**Priority:** 7. **Status:** Open; a decision first.
 
 `PI_LINK_NAME` is read and deleted on the first `session_start`, so child processes
 do not inherit it. Pi 1.5.2 builds a fresh runtime on `/new` and calls the extension
@@ -221,7 +202,7 @@ which makes `pi-link builder` ambiguous on the next launch.
 
 ### BL-20 — An empty `--link-name` exits the host from `session_start`
 
-**Priority:** 9. **Status:** Open; a decision first.
+**Priority:** 8. **Status:** Open; a decision first.
 
 `pi --link-name ""` reaches `console.error` and `process.exit(1)` inside the
 `session_start` handler, which ends Pi without its own shutdown path. Rejecting the
@@ -239,7 +220,7 @@ silently changes the contract.
 
 ### BL-22 — Package metadata: host packages and `.npmignore`
 
-**Priority:** 10. **Status:** Open.
+**Priority:** 9. **Status:** Open.
 
 `index.ts` imports three packages the host supplies (`@earendil-works/pi-coding-agent`,
 `@earendil-works/pi-tui`, `typebox`) and `package.json` declares none of them; Pi's
@@ -258,7 +239,7 @@ install or pack was run for this entry.
 
 ### BL-18 — State the Oh My Pi support scope
 
-**Priority:** 11. **Status:** Open; a decision, not code.
+**Priority:** 10. **Status:** Open; a decision, not code.
 
 The code carries two accommodations for Oh My Pi. `loadMode: "essential"` shipped in
 0.5.1 after a real report of the tools not being visible there. `result.isError` in
@@ -278,7 +259,7 @@ This entry does not authorize BL-9 or a call-renderer adapter.
 
 ### BL-9 — OMP compact contract: instructions and completion
 
-**Priority:** 12. **Status:** Open.
+**Priority:** 11. **Status:** Open.
 
 The remote compaction start (`index.ts` ~728) relies on Pi's `compact()`
 contract. Source reading of OMP v18.15.0 (commit 3fedf8d) reports three gaps
@@ -317,7 +298,7 @@ reported source reading, not runtime: none of the three gaps was reproduced.
 
 ### BL-17 — Unreachable not-found handling for the hub's own requests
 
-**Priority:** 13. **Status:** Open, optional. No operational failure observed.
+**Priority:** 12. **Status:** Open, optional. No operational failure observed.
 
 On the hub, `link_send` and `link_compact` call `targetNotFound()` and then route in
 the same synchronous step, and the roster that check reads is updated together with
@@ -340,7 +321,7 @@ whose hub connection is not open.
 
 ### BL-16 — One local rule for "the status changed"
 
-**Priority:** 14. **Status:** Open, optional. A simplification; no defect shown.
+**Priority:** 13. **Status:** Open, optional. A simplification; no defect shown.
 
 Five handlers repeat the same sequence — read the status identity, mutate, compare,
 move `stateSince`, push — and `syncCompactionStatus()` keeps a separate
@@ -360,7 +341,7 @@ stays one status.
 
 ### BL-23 — Small source cleanups
 
-**Priority:** 15. **Status:** Open, optional.
+**Priority:** 14. **Status:** Open, optional.
 
 - `flushInbox()` returns on `!ctx`, a state with no normal producer, and the function
   does not use `ctx`. `getUi()` and `isRuntimeLive()` are a different matter and stay.
@@ -379,7 +360,7 @@ stays one status.
 
 ### BL-2 — Remote model / thinking control
 
-**Priority:** 16. **Status:** Parked.
+**Priority:** 15. **Status:** Parked.
 
 A terminal cannot ask a peer to change its model or thinking level; today each
 user sets both on the terminal that owns the task.
@@ -399,7 +380,7 @@ be treated as a specification.
 
 ### BL-3 — Root / global agent across groups
 
-**Priority:** 17. **Status:** Parked.
+**Priority:** 16. **Status:** Parked.
 
 Groups isolate an agent's attention to terminals sharing its `@group`. There is no
 agent that spans them.
@@ -416,7 +397,7 @@ is an ordinary member of group `g` with an empty local part.
 
 ### BL-4 — Traffic monitor
 
-**Priority:** 18. **Status:** Parked.
+**Priority:** 17. **Status:** Parked.
 
 No terminal can observe traffic between other terminals.
 
@@ -434,7 +415,7 @@ idle-gated inbox), so it cannot be revived as written.
 
 ### BL-5 — Grouped ordering in `pi-link --status`
 
-**Priority:** 19 — low, cosmetic. **Status:** Parked.
+**Priority:** 18 — low, cosmetic. **Status:** Parked.
 
 `--status` lists every terminal of every group in one flat table.
 
