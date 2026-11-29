@@ -670,7 +670,7 @@ async function main() {
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dock, `${rewriteName}.json`), 'utf8')), manifest('after', 20));
     assert.deepEqual(await tempFiles(dock), [], 'rewrite leaves no temp files');
 
-    let cases = 95;
+    let cases = 96;
     if (process.platform === 'win32') {
       console.log('regression: SKIPPED 5 Unix socket acquisition cases (Windows uses named pipes)');
     } else {
@@ -2173,6 +2173,17 @@ async function main() {
     assert.deepEqual(compactEvents.at(-1), { ts: compactEvents.at(-1).ts, event: 'compact_failed', reason: 'Compaction failed: Nothing to compact (session too small)' });
     assert.equal((await request(pipe, { cmd: 'status' })).state, 'idle', 'failed compaction leaves the agent idle and on');
     await stopOwnedRunner(runners[winnerIndex], pipe);
+
+    // An invalid models.json does not prevent a runner from using a built-in model.
+    await fs.writeFile(path.join(sandbox, 'agent', 'models.json'), '{');
+    const badModelsName = `bad-models-${randomUUID()}`;
+    const builtin = 'anthropic/claude-haiku-4-5';
+    const badModels = own(launchRunner(sandbox, ['--name', badModelsName, '--cwd', runnerCwd, '--model', builtin, '--create']), badModelsName);
+    assert.equal((await waitForStatus(pipePath(badModelsName)))?.model, builtin, 'the runner answers on its built-in model');
+    const warnings = (await logEvents(dock, badModelsName)).filter(({ event }) => event === 'diagnostic');
+    assert.deepEqual(warnings.map(({ type }) => type), ['warning']);
+    assert.match(warnings[0].message, /^models\.json error: Failed to parse models\.json:/);
+    await stop(badModelsName, badModels);
 
     console.log(`regression: ${cases} cases passed`);
   } catch (error) {

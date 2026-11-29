@@ -12,6 +12,43 @@ their version is cut, so a new entry may not have one yet.
 
 ---
 
+## Unreleased
+
+### Breaking changes
+
+- **Agents run Pi SDK 1.7.0.** The dependency moves from exactly `1.6.0` to exactly `1.7.0`.
+  Agents and their extensions get the changes in Pi's changelog for 1.6.1 and 1.7.0, including
+  its breaking ones: Pi migrates `showCacheMissNotices` to four settings under `notices`:
+  `cacheMisses`, `cacheWarming`, `compactionCosts` and `reasoningDrops`. Extensions that used
+  `SettingsManager.getShowCacheMissNotices()` or `setShowCacheMissNotices()` must use
+  `getNotices()` or `setNotice()` instead. Pi no longer reports installs or updates; it removes
+  `enableInstallTelemetry`, its getter and setter, and `PI_TELEMETRY`. Provider requests still
+  identify Pi by user agent and version; Pi now sets its provider attribution regardless of the
+  old telemetry setting.
+
+  On OpenAI, Azure OpenAI, Anthropic and Google, `after_provider_response` now also fires for
+  HTTP errors (4xx/5xx) and for each retried attempt. This does not change pi-dock's `turn`
+  event. On `openai-codex`, GPT-6 requests now start at the selected thinking level instead of
+  always starting at `medium`, and GPT-6.2 keeps earlier reasoning when an expired WebSocket
+  reconnects.
+
+  The built-in catalog drops 101 chat model refs. When `spawn` uses the provider default,
+  `mistral` now uses `mistral-medium-latest`, `ant-ling` uses `Ling-3.1-flash`,
+  `cloudflare-workers-ai` uses `@cf/zai-org/glm-5.3` and `cloudflare-ai-gateway` uses
+  `workers-ai/@cf/zai-org/glm-5.3`. Existing agents wake with the stored model printed by
+  `show`, not the new default. If that ref is no longer available, change it while the agent
+  is off with `pi-dock set <name> --model <ref>`, then run `pi-dock start <name>`.
+
+  An invalid `models.json` now appears as a `diagnostic` warning in the runner log. Pi can
+  keep GitHub Copilot Claude models' prompt caches warm even while idle: set `cacheWarming`
+  to `"streaming"` to prevent idle refreshes or `"off"` to prevent all refreshes. Pi retries
+  more transient provider failures and no longer mistakes `plugin_request_too_large` for a
+  context overflow. Long sessions load without overflowing the call stack on large entry
+  counts or repeatedly scanning the same part of a long line. On Windows, Pi can find Git
+  Bash outside Program Files via Git 2.47 or later. If saving truncated bash output to a
+  temporary file fails, the tool keeps the truncated output and reports why. Gemini 4
+  Hydrogen and Neon now accept `xhigh` thinking on `google` and `google-vertex`.
+
 ## 0.7.0 — 2026-11-22
 
 ### Breaking changes

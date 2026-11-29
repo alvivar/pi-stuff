@@ -46,7 +46,7 @@ Each agent is one detached process hosting one Pi session, identified by a name 
 
 - Node.js **22.19 or later** (required by the Pi SDK).
 - Pi set up with credentials for at least one model. pi-dock runs agents with its own copy of the
-  Pi SDK (`@earendil-works/pi-coding-agent` 1.6.0) but uses your Pi agent directory
+  Pi SDK (`@earendil-works/pi-coding-agent` 1.7.0) but uses your Pi agent directory
   (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`) for credentials, settings, models and extensions.
   `pi-dock models` lists only the models whose credentials are configured.
 - The `pi` command is needed to set up credentials and to install pi-dock for Pi (below).
@@ -182,6 +182,8 @@ Long prompts are easier with `--file prompt.md`. Prompts run one at a time, in o
 - `--model provider/id` takes a ref from `pi-dock models`. Without it, Pi's default model is
   used, or with `--fork` the source's model if it has credentials. An unknown model (the error
   suggests matches) or one without credentials fails before an agent or a copy is created.
+  `models` and the explicit `--model` checks in `spawn` and `set` do not see providers
+  registered only by extensions.
   `ls` and `show` print this stored model, which every wake reapplies. `spawn` and `start` print
   the model in use, including any change an extension has already made.
 - `--thinking off|minimal|low|medium|high|xhigh|max` is applied on every wake. Without it, Pi
