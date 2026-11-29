@@ -13,6 +13,8 @@ import {
 	getCurrentTools,
 	type Message,
 	type Model,
+	type ModelsStoreEntry,
+	type RefreshModelsContext,
 	type SimpleStreamOptions,
 	type StopReason,
 	type ThinkingLevel,
@@ -43,6 +45,8 @@ import {
 
 const PROVIDER_NAME = "agy";
 const API_NAME = "agy-acp";
+const BASE_URL = "acp://agy";
+const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 const SYNC_ENTRY_TYPE = "agy-acp-sync";
 const ACTIONS_ENTRY_TYPE = "agy-acp-actions";
 const WIDGET_KEY = "agy-acp-live";
@@ -164,6 +168,63 @@ function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] {
 	});
 }
 
+function toPersistedModel(model: ProviderChatModelConfig): Model<Api> {
+	return {
+		...model,
+		type: "chat",
+		api: model.api ?? API_NAME,
+		provider: PROVIDER_NAME,
+		baseUrl: BASE_URL,
+	};
+}
+
+export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined): ProviderChatModelConfig[] {
+	if (!stored?.models?.length) return [];
+	const models: ProviderChatModelConfig[] = [];
+	for (const m of stored.models) {
+		if (m.provider !== PROVIDER_NAME) continue;
+		if ("type" in m && m.type && m.type !== "chat") continue;
+		const chat = m as Model<Api>;
+		if (!chat.id || typeof chat.contextWindow !== "number" || typeof chat.maxTokens !== "number") continue;
+		models.push({
+			type: "chat",
+			id: chat.id,
+			name: chat.name || chat.id,
+			api: chat.api || API_NAME,
+			reasoning: Boolean(chat.reasoning),
+			...(chat.thinkingLevelMap ? { thinkingLevelMap: chat.thinkingLevelMap } : {}),
+			input: Array.isArray(chat.input) && chat.input.length > 0 ? chat.input : ["text", "image"],
+			cost: chat.cost ?? ZERO_COST,
+			contextWindow: chat.contextWindow,
+			maxTokens: chat.maxTokens,
+		});
+	}
+	return models;
+}
+
+export function isCatalogFresh(stored: Readonly<ModelsStoreEntry> | undefined, now = Date.now()): boolean {
+	return typeof stored?.checkedAt === "number" && now - stored.checkedAt < CATALOG_TTL_MS;
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+	if (signal.aborted) return Promise.resolve(undefined);
+	return new Promise<T | undefined>((resolve, reject) => {
+		const onAbort = () => resolve(undefined);
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(err) => {
+				signal.removeEventListener("abort", onAbort);
+				if (signal.aborted) resolve(undefined);
+				else reject(err);
+			},
+		);
+	});
+}
+
 export function resolveThoughtLevel(
 	requested: ThinkingLevel | undefined,
 	available: AcpThoughtLevel[],
@@ -252,6 +313,9 @@ export default function (pi: ExtensionAPI) {
 	let client: AcpClient | undefined;
 	let clientCwd: string | undefined;
 	let starting: Promise<AcpClient> | undefined;
+	let cachedCatalogModels: ProviderChatModelConfig[] = DEFAULT_CATALOG.map(toProviderModel);
+	let refreshInFlight: Promise<ProviderChatModelConfig[]> | undefined;
+	let refreshClient: AcpClient | undefined;
 	const sessionConfigs = new Map<string, SessionConfig>();
 	let syncState: AgySyncState | undefined;
 	let activeCtx: ExtensionContext | undefined;
@@ -301,6 +365,8 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const shutdown = () => {
+		refreshClient?.kill();
+		refreshClient = undefined;
 		resetClient();
 		mcpBridge.close();
 	};
@@ -882,23 +948,64 @@ export default function (pi: ExtensionAPI) {
 		return stream;
 	}
 
+	function fetchLiveCatalog(): Promise<ProviderChatModelConfig[]> {
+		if (refreshInFlight) return refreshInFlight;
+		const cwd = activeCtx?.cwd ?? process.cwd();
+		const run = (async () => {
+			// Reuse an already-running session client; otherwise use an ephemeral process so non-agy tabs stay idle-free.
+			let ephemeral: AcpClient | undefined;
+			const activeClient = client?.isAlive
+				? client
+				: (() => {
+						ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
+						refreshClient = ephemeral;
+						return ephemeral;
+					})();
+			try {
+				if (ephemeral) await ephemeral.start();
+				// ACP has no standalone models/list endpoint; models are returned by session/new.
+				const res: any = await activeClient.request("session/new", { cwd, mcpServers: [] });
+				const catalog = parseCatalogFromSessionResult(res).map(toProviderModel);
+				try {
+					await activeClient.request("session/close", { sessionId: res.sessionId });
+				} catch {}
+				cachedCatalogModels = catalog;
+				return catalog;
+			} finally {
+				if (ephemeral) {
+					if (refreshClient === ephemeral) refreshClient = undefined;
+					ephemeral.kill();
+				}
+				if (refreshInFlight === run) refreshInFlight = undefined;
+			}
+		})();
+		refreshInFlight = run;
+		return run;
+	}
+
 	pi.registerProvider(PROVIDER_NAME, {
 		name: "Antigravity (agy ACP)",
-		baseUrl: "acp://agy",
+		baseUrl: BASE_URL,
 		// Non-empty sentinel so Pi marks auth configured; agy handles Google authentication itself.
 		apiKey: "agy-acp",
 		api: API_NAME,
-		models: DEFAULT_CATALOG.map(toProviderModel),
-		async refreshModels() {
-			// ACP has no standalone models/list endpoint; models are returned by session/new.
-			const cwd = activeCtx?.cwd ?? process.cwd();
-			const c = await getClient(cwd);
-			const res: any = await c.request("session/new", { cwd, mcpServers: [] });
-			const catalog = parseCatalogFromSessionResult(res);
-			try {
-				await c.request("session/close", { sessionId: res.sessionId });
-			} catch {}
-			return catalog.map(toProviderModel);
+		models: cachedCatalogModels,
+		async refreshModels(context: RefreshModelsContext) {
+			const storedModels = fromStoredModels(context.stored);
+			if (storedModels.length > 0) cachedCatalogModels = storedModels;
+			if (!context.allowNetwork || context.signal.aborted) return cachedCatalogModels;
+			if (!context.force && storedModels.length > 0 && isCatalogFresh(context.stored)) return storedModels;
+
+			const fetched = await raceAbort(fetchLiveCatalog(), context.signal);
+			if (!fetched || context.signal.aborted) return cachedCatalogModels;
+
+			await context.publish({
+				persist: {
+					models: fetched.map(toPersistedModel),
+					checkedAt: Date.now(),
+				},
+			});
+			return fetched;
 		},
 		streamSimple: streamAgy,
 	});
