@@ -23,6 +23,10 @@ ships.
 3. [ ] **ls uptime** — time since the current runner booted (latest `spawned`), next to age.
        `logs` and `show` already tell restarts apart.
 
+## Release
+
+4. [ ] **Publish 0.8.0** — the owner publishes by hand.
+
 ## Decide later
 
 - **SDK upgrades:** the SDK is pinned to exactly `1.7.0`. When to move to a newer Pi, and
@@ -52,7 +56,7 @@ ships.
 | `textFromMessage` trusts that `turn_end` carries an assistant message. | Guaranteed by the SDK 1.7.0 emitters, not by its public types. | The SDK is upgraded. |
 | A pipe request relies on `'close'` (no `'end'` handler). | Correct with our runner, the only peer. | Another process talks on the pipe. |
 | A non-JSON pipe reply is reported with Node's raw error, which shows its first 10 characters. | The pipe belongs to our own runner. | Sensitive data crosses the pipe. |
-| The smoke checks the requested thinking level in the manifest, not the level the model applies. | For `gpt-6-luna`, `high` is not clamped. | The smoke runs on another model or level. |
+| The smoke checks the requested thinking level in the manifest, not the level the model applies. | For `openai-codex/gpt-6.2-sol`, Pi supports `low` without clamping. | The smoke runs on another model or level. |
 | With the real theme, `theme.fg` returns ANSI-colored text, which nothing in a runner shows. | Only the UI and theme changed. | An extension writes theme output somewhere that is read. |
 | A split-turn compaction summarizes only the prefix; the summary can say work is "not done yet" while the kept messages show it finished. | SDK design; rewriting summaries in pi-dock isn't justified. | An agent redoes work or resends messages after compacting. |
 

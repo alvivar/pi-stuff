@@ -12,7 +12,7 @@ their version is cut, so a new entry may not have one yet.
 
 ---
 
-## Unreleased
+## 0.8.0 — 2026-11-29
 
 ### Breaking changes
 
@@ -47,15 +47,15 @@ their version is cut, so a new entry may not have one yet.
   counts or repeatedly scanning the same part of a long line. On Windows, Pi can find Git
   Bash outside Program Files via Git 2.47 or later. If saving truncated bash output to a
   temporary file fails, the tool keeps the truncated output and reports why. Gemini 4
-  Hydrogen and Neon now accept `xhigh` thinking on `google` and `google-vertex`.
+  Hydrogen and Neon now accept `xhigh` thinking on `google` and `google-vertex`. (`c170c9f`)
 
 ### Fixed
 
 - **Model errors include details from the catalog when available.** If `models` finds no match
   or `spawn` or `set` cannot find or authorize a model, the CLI prints the catalog detail after
-  the error. A successful command prints no catalog warning.
+  the error. A successful command prints no catalog warning. (`734e158`)
 - **The CLI no longer passes the terminal's `OSC7577_TOKEN` to extensions or runners.** It
-  clears the program resume token before `spawn` loads extensions to choose a model.
+  clears the program resume token before `spawn` loads extensions to choose a model. (`288cd97`)
 
 ## 0.7.0 — 2026-11-22
 
