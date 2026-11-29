@@ -190,25 +190,6 @@ export function isCatalogFresh(stored: Readonly<ModelsStoreEntry> | undefined, n
 	return typeof stored?.checkedAt === "number" && now - stored.checkedAt < CATALOG_TTL_MS;
 }
 
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
-	if (signal.aborted) return Promise.resolve(undefined);
-	return new Promise<T | undefined>((resolve, reject) => {
-		const onAbort = () => resolve(undefined);
-		signal.addEventListener("abort", onAbort, { once: true });
-		promise.then(
-			(value) => {
-				signal.removeEventListener("abort", onAbort);
-				resolve(value);
-			},
-			(err) => {
-				signal.removeEventListener("abort", onAbort);
-				if (signal.aborted) resolve(undefined);
-				else reject(err);
-			},
-		);
-	});
-}
-
 export function resolveThoughtLevel(
 	requested: ThinkingLevel | undefined,
 	available: AcpThoughtLevel[],
@@ -293,18 +274,11 @@ export function findContinuationResults(
 	return { results, steeredContent: steeredMessages.flat() };
 }
 
-interface InFlightRefresh {
-	promise: Promise<Model<Api>[]>;
-	consumers: number;
-	ephemeral?: AcpClient;
-	cancelled: boolean;
-}
-
 export default function (pi: ExtensionAPI) {
 	let client: AcpClient | undefined;
 	let clientCwd: string | undefined;
 	let starting: Promise<AcpClient> | undefined;
-	let refreshInFlight: InFlightRefresh | undefined;
+	const activeRefreshClients = new Set<AcpClient>();
 	const sessionConfigs = new Map<string, SessionConfig>();
 	let syncState: AgySyncState | undefined;
 	let activeCtx: ExtensionContext | undefined;
@@ -353,17 +327,9 @@ export default function (pi: ExtensionAPI) {
 		sessionConfigs.clear();
 	};
 
-	const cancelRefresh = (op: InFlightRefresh) => {
-		op.cancelled = true;
-		if (refreshInFlight === op) refreshInFlight = undefined;
-		if (op.ephemeral) {
-			op.ephemeral.kill();
-			op.ephemeral = undefined;
-		}
-	};
-
 	const shutdown = () => {
-		if (refreshInFlight) cancelRefresh(refreshInFlight);
+		for (const c of activeRefreshClients) c.kill();
+		activeRefreshClients.clear();
 		resetClient();
 		mcpBridge.close();
 	};
@@ -993,70 +959,36 @@ export default function (pi: ExtensionAPI) {
 		return stream;
 	}
 
-	function startLiveCatalogRefresh(): InFlightRefresh {
-		const cwd = activeCtx?.cwd ?? process.cwd();
-		const op: InFlightRefresh = {
-			promise: Promise.resolve([]),
-			consumers: 0,
-			cancelled: false,
-		};
-		const run = (async (): Promise<Model<Api>[]> => {
-			// Reuse an already-running session client; otherwise use an ephemeral process so non-agy tabs stay idle-free.
-			let ephemeral: AcpClient | undefined;
-			const activeClient = client?.isAlive
-				? client
-				: (() => {
-						ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
-						op.ephemeral = ephemeral;
-						return ephemeral;
-					})();
-			try {
-				if (ephemeral) await ephemeral.start();
-				if (op.cancelled) throw new Error("Catalog refresh aborted");
-				// ACP has no standalone models/list endpoint; models are returned by session/new.
-				const res: any = await activeClient.request("session/new", { cwd, mcpServers: [] });
-				const parsed = parseCatalogFromSessionResult(res);
-				try {
-					if (res?.sessionId) await activeClient.request("session/close", { sessionId: res.sessionId });
-				} catch {}
-				if (op.cancelled) throw new Error("Catalog refresh aborted");
-				if (!parsed) throw new Error("agy session/new did not return a model catalog");
-				return parsed.map(toModel);
-			} finally {
-				if (ephemeral) {
-					if (op.ephemeral === ephemeral) op.ephemeral = undefined;
-					ephemeral.kill();
-				}
-			}
-		})();
-		op.promise = run;
-		refreshInFlight = op;
-		void run
-			.finally(() => {
-				if (refreshInFlight === op) refreshInFlight = undefined;
-			})
-			.catch(() => {});
-		return op;
-	}
-
 	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[] | undefined> {
 		if (signal.aborted) return undefined;
-		const op = refreshInFlight ?? startLiveCatalogRefresh();
-		op.consumers++;
-		let released = false;
-		const release = () => {
-			if (released) return;
-			released = true;
-			op.consumers--;
-			if (op.consumers === 0) cancelRefresh(op);
-		};
-		const onAbort = () => release();
+		const cwd = activeCtx?.cwd ?? process.cwd();
+		// Always isolate catalog probes in an ephemeral process so aborts never leak pending requests onto the chat client.
+		const ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
+		activeRefreshClients.add(ephemeral);
+		const onAbort = () => ephemeral.kill();
 		signal.addEventListener("abort", onAbort, { once: true });
 		try {
-			return await raceAbort(op.promise, signal);
+			await ephemeral.start();
+			// ACP has no standalone models/list endpoint; models are returned by session/new.
+			const res: any = await ephemeral.request("session/new", { cwd, mcpServers: [] });
+			let parsed: ModelCatalogEntry[] | undefined;
+			try {
+				parsed = parseCatalogFromSessionResult(res);
+			} finally {
+				if (res?.sessionId && ephemeral.isAlive && !signal.aborted) {
+					await ephemeral.request("session/close", { sessionId: res.sessionId }).catch(() => {});
+				}
+			}
+			if (signal.aborted) return undefined;
+			if (!parsed) throw new Error("agy session/new did not return a model catalog");
+			return parsed.map(toModel);
+		} catch (err) {
+			if (signal.aborted) return undefined;
+			throw err;
 		} finally {
 			signal.removeEventListener("abort", onAbort);
-			release();
+			activeRefreshClients.delete(ephemeral);
+			ephemeral.kill();
 		}
 	}
 
