@@ -5,7 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import * as http from "node:http";
-import type { Tool } from "@earendil-works/pi-ai";
+import type { JsonObject, Tool } from "@earendil-works/pi-ai";
 
 export const MCP_SERVER_NAME = "pi";
 
@@ -14,7 +14,7 @@ export interface McpToolResult {
 	isError?: boolean;
 }
 
-export type McpCallHandler = (name: string, args: Record<string, unknown>) => Promise<McpToolResult>;
+export type McpCallHandler = (name: string, args: JsonObject) => Promise<McpToolResult>;
 
 const AGY_NATIVE_TOOLS = new Set(["read", "write", "edit", "bash"]);
 
@@ -29,12 +29,12 @@ export function toolSetKey(tools: Tool[]): string {
 		.join(",");
 }
 
-function parseToolArgs(tool: Tool, rawArgs: unknown): Record<string, unknown> {
+function parseToolArgs(tool: Tool, rawArgs: unknown): JsonObject {
 	if (rawArgs === undefined) return {};
 	if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
 		throw Object.assign(new Error("Tool arguments must be an object"), { code: -32602 });
 	}
-	const args = { ...(rawArgs as Record<string, unknown>) };
+	const args = { ...(rawArgs as JsonObject) };
 	// agy injects `toolSummary` on MCP tool calls; strip it unless the Pi tool schema declares it.
 	const props = (tool.parameters as Record<string, any> | undefined)?.properties;
 	if ("toolSummary" in args && (!props || !("toolSummary" in props))) {

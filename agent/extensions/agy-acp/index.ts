@@ -11,12 +11,12 @@ import {
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
 	getCurrentTools,
+	type JsonObject,
 	type Message,
 	type Model,
 	type ModelsStoreEntry,
 	type RefreshModelsContext,
 	type SimpleStreamOptions,
-	type StopReason,
 	type ThinkingLevel,
 	type ToolResultMessage,
 	type TranscriptContext,
@@ -77,7 +77,7 @@ interface SessionConfig {
 interface PendingMcpCall {
 	callId: string;
 	name: string;
-	args: Record<string, unknown>;
+	args: JsonObject;
 	resolve: (result: McpToolResult) => void;
 	reject: (err: Error) => void;
 }
@@ -222,7 +222,7 @@ export function resolveThoughtLevel(
 	return available[0];
 }
 
-function mapStopReason(reason?: string): StopReason {
+function mapStopReason(reason?: string): "stop" | "length" | "aborted" {
 	switch (reason) {
 		case "max_tokens":
 			return "length";
@@ -458,45 +458,76 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function flushTurnActions(turn: ActiveTurn, assistantTimestamp: number): void {
+	function isToolFinished(t: AgyToolRecord): boolean {
+		return t.status === "completed" || t.status === "failed";
+	}
+
+	function flushTurnActions(turn: ActiveTurn, assistantTimestamp: number, onlyFinished = false): void {
 		if (turn.isSummaryCall || turn.tools.length === 0) return;
+		const toFlush = onlyFinished ? turn.tools.filter(isToolFinished) : turn.tools;
+		if (toFlush.length === 0) return;
+		const remaining = onlyFinished ? turn.tools.filter((t) => !isToolFinished(t)) : [];
 		pi.appendEntry<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, {
 			assistantTimestamp,
-			tools: turn.tools.slice(0, MAX_STORED_TOOLS),
-			totalCount: turn.tools.length,
+			tools: toFlush.slice(0, MAX_STORED_TOOLS),
+			totalCount: toFlush.length,
 			durationMs: Math.max(0, Date.now() - turn.startedAt),
 		});
-		turn.tools = [];
-		turn.toolStartTimes.clear();
+		turn.tools = remaining;
+		if (onlyFinished) {
+			for (const t of toFlush) {
+				if (t.id) turn.toolStartTimes.delete(t.id);
+			}
+		} else {
+			turn.toolStartTimes.clear();
+		}
 	}
 
 	function flushQueuedMcpCalls(turn: ActiveTurn): void {
 		if (!turn.stream || turn.queuedMcpCalls.length === 0) return;
-		const batch = turn.queuedMcpCalls.splice(0);
-		closeOpenBlock(turn);
-		for (const call of batch) {
-			const index = turn.output.content.length;
-			const block = { type: "toolCall" as const, id: call.callId, name: call.name, arguments: call.args };
-			turn.output.content.push(block);
-			turn.stream.push({ type: "toolcall_start", contentIndex: index, partial: turn.output });
-			turn.stream.push({
-				type: "toolcall_delta",
-				contentIndex: index,
-				delta: JSON.stringify(call.args),
-				partial: turn.output,
-			});
-			turn.stream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: turn.output });
-			turn.awaitingResults.set(call.callId, call);
-		}
-		turn.output.stopReason = "toolUse";
 		const finishedStream = turn.stream;
-		turn.stream = null;
-		turn.detachAbort?.();
-		turn.detachAbort = undefined;
-		clearWidget();
-		flushTurnActions(turn, turn.output.timestamp);
-		finishedStream.push({ type: "done", reason: "toolUse", message: turn.output });
-		finishedStream.end();
+		const batch = turn.queuedMcpCalls.splice(0);
+		try {
+			closeOpenBlock(turn);
+			for (const call of batch) {
+				const index = turn.output.content.length;
+				const block = { type: "toolCall" as const, id: call.callId, name: call.name, arguments: call.args };
+				turn.output.content.push(block);
+				finishedStream.push({ type: "toolcall_start", contentIndex: index, partial: turn.output });
+				finishedStream.push({
+					type: "toolcall_delta",
+					contentIndex: index,
+					delta: JSON.stringify(call.args),
+					partial: turn.output,
+				});
+				finishedStream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: turn.output });
+				turn.awaitingResults.set(call.callId, call);
+			}
+			turn.output.stopReason = "toolUse";
+			turn.stream = null;
+			turn.detachAbort?.();
+			turn.detachAbort = undefined;
+			clearWidget();
+			flushTurnActions(turn, turn.output.timestamp, true);
+			finishedStream.push({ type: "done", reason: "toolUse", message: turn.output });
+			finishedStream.end();
+		} catch (err: any) {
+			const message = err instanceof Error ? err.message : String(err);
+			const error = err instanceof Error ? err : new Error(message);
+			turn.stream = null;
+			turn.detachAbort?.();
+			turn.detachAbort = undefined;
+			clearWidget();
+			for (const call of batch) {
+				turn.awaitingResults.delete(call.callId);
+				call.reject(error);
+			}
+			cancelActiveTurn(message);
+			turn.output.stopReason = "error";
+			turn.output.errorMessage = message;
+			finishedStream.push({ type: "error", reason: "error", error: turn.output });
+			finishedStream.end();
+		}
 	}
 
 	function scheduleMcpFlush(turn: ActiveTurn): void {
@@ -508,7 +539,7 @@ export default function (pi: ExtensionAPI) {
 		}, 10);
 	}
 
-	function handleBridgedToolCall(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+	function handleBridgedToolCall(name: string, args: JsonObject): Promise<McpToolResult> {
 		const turn = activeTurn;
 		if (!turn || turn.isSummaryCall) {
 			return Promise.resolve({

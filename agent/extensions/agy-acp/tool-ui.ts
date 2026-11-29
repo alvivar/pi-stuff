@@ -188,7 +188,7 @@ export function upsertAcpToolRecord(
 		if (id) startedAtMap.set(id, now);
 		record = {
 			id,
-			...(target ? { target } : { title: rawTitle || rawName || "tool" }),
+			...(target ? { target } : { title: rawTitle || (rawName ? clipInline(rawName) : "tool") }),
 			...(rawName ? { name: rawName } : {}),
 			...(rawKind ? { kind: rawKind } : {}),
 			status: rawStatus || "in_progress",
@@ -207,12 +207,10 @@ export function upsertAcpToolRecord(
 	}
 
 	if (exitCode !== undefined) record.exitCode = exitCode;
+	if (outputPreview !== undefined) record.outputPreview = outputPreview;
 	const isRead = record.kind === "read" || record.name === "read_file";
 	const isFailed = record.status === "failed" || (record.exitCode !== undefined && record.exitCode !== 0);
-	if (outputPreview !== undefined) {
-		if (!isRead || isFailed) record.outputPreview = outputPreview;
-		else delete record.outputPreview;
-	} else if (isRead && !isFailed && record.status === "completed") {
+	if (isRead && !isFailed && record.status === "completed") {
 		delete record.outputPreview;
 	}
 	if (record.status === "completed" || record.status === "failed") {
