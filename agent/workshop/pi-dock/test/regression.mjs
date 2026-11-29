@@ -213,11 +213,11 @@ function eventsOf(events, id) {
   return withoutTimes(events).filter((event) => event.id === id || event.ids?.includes(id));
 }
 
-function runOwnedNode(sandbox, script, args, cwd) {
+function runOwnedNode(sandbox, script, args, cwd, env = sandboxEnv(sandbox)) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, ...args], {
       cwd,
-      env: sandboxEnv(sandbox),
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -670,7 +670,7 @@ async function main() {
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dock, `${rewriteName}.json`), 'utf8')), manifest('after', 20));
     assert.deepEqual(await tempFiles(dock), [], 'rewrite leaves no temp files');
 
-    let cases = 96;
+    let cases = 97;
     if (process.platform === 'win32') {
       console.log('regression: SKIPPED 5 Unix socket acquisition cases (Windows uses named pipes)');
     } else {
@@ -1495,6 +1495,29 @@ async function main() {
     ], 'an idle cache refresh logs cache_warmed without an id');
     await stop(warmName, warm);
     secondWarm.release();
+
+    // Without --model, the project extension loads first in the CLI preflight, then in the runner.
+    const resumeName = `resume-${randomUUID()}`;
+    const resumeCwd = path.join(sandbox, 'resume-cwd');
+    const resumeRecord = path.join(resumeCwd, 'env.log');
+    await fs.mkdir(path.join(resumeCwd, '.pi', 'extensions'), { recursive: true });
+    await fs.writeFile(path.join(resumeCwd, '.pi', 'settings.json'), JSON.stringify({ defaultProvider: 'regress', defaultModel: 'alpha-2' }));
+    await fs.writeFile(path.join(resumeCwd, '.pi', 'extensions', 'env.js'), [
+      "import { appendFileSync } from 'node:fs';",
+      "import { basename } from 'node:path';",
+      'export default function () {',
+      '  const absent = process.env.OSC7577_TOKEN === undefined;',
+      `  appendFileSync(${JSON.stringify(resumeRecord)}, [basename(process.argv[1]), absent, process.env.PI_DOCK_TEST_MARKER].join(' ') + '\\n');`,
+      '}',
+    ].join('\n'));
+    const resumeEnv = { ...sandboxEnv(sandbox), OSC7577_TOKEN: 'fixture-token', PI_DOCK_TEST_MARKER: 'unchanged' };
+    const spawned = await runOwnedNode(sandbox, cli, ['spawn', '--name', resumeName], resumeCwd, resumeEnv);
+    assert.deepEqual(spawned, exited(0, `${resumeName} idle regress/alpha-2\n`, ''));
+    try {
+      assert.equal(await fs.readFile(resumeRecord, 'utf8'), 'pi-dock.mjs true unchanged\nrunner.mjs true unchanged\n');
+    } finally {
+      assert.deepEqual(await runOwnedNode(sandbox, cli, ['stop', resumeName]), exited(0, `${resumeName} stopped\n`, ''));
+    }
 
     // Flags no extension defines are what the SDK reports as a diagnostic: logged, not fatal.
     const unknownFlagsName = `unknown-flags-${randomUUID()}`;

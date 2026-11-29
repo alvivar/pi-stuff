@@ -9,6 +9,9 @@ import { listManifests, readManifest, readSystemPrompt, rewriteManifest } from '
 import { logPath, manifestPath, pipePath, validateAgentName } from '../src/paths.mjs';
 import { acquisitionLock, PIPE_REQUEST_TIMEOUT_MS, request } from '../src/pipe.mjs';
 
+// Keep the terminal's resume token out of extensions loaded during preflight and out of runners.
+delete process.env.OSC7577_TOKEN;
+
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const runner = path.join(root, 'src', 'runner.mjs');
 const command = process.argv[2];

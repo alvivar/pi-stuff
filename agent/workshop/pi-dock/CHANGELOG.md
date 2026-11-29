@@ -49,6 +49,11 @@ their version is cut, so a new entry may not have one yet.
   temporary file fails, the tool keeps the truncated output and reports why. Gemini 4
   Hydrogen and Neon now accept `xhigh` thinking on `google` and `google-vertex`.
 
+### Fixed
+
+- **The CLI no longer passes the terminal's `OSC7577_TOKEN` to extensions or runners.** It
+  clears the program resume token before `spawn` loads extensions to choose a model.
+
 ## 0.7.0 — 2026-11-22
 
 ### Breaking changes
