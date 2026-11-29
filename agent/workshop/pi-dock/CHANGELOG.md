@@ -12,32 +12,33 @@ their version is cut, so a new entry may not have one yet.
 
 ---
 
-## Unreleased
+## 0.9.0 — 2026-11-29
 
 ### Breaking changes
 
 - **`wait` reports unreadable status replies and other probe errors as
   `agent <name> wait request failed: <error>`** instead of saying the agent stopped or crashed.
-  An absent pipe and a timeout keep their distinct messages. This also applies to `send --wait`.
+  An absent pipe and a timeout keep their distinct messages. This also applies to
+  `send --wait`. (`860d2ec`)
 
 ### Fixed
 
 - **Failed startup handshakes include the last status error or refused reply, if any.** An
-  absent pipe during startup does not overwrite this diagnostic.
+  absent pipe during startup does not overwrite this diagnostic. (`860d2ec`)
 - **A runner that finds an existing manifest closes its socket before exiting.** If cleanup
   fails, the losing runner exits with an error rather than logging `failed` for the existing
-  agent.
+  agent. (`a864869`)
 - **Manifest write errors also report a temporary file that could not be removed.** The
-  message includes both the original error and the cleanup error.
+  message includes both the original error and the cleanup error. (`a864869`)
 - **A failed Unix socket probe reports the operating system's error** along with the socket
-  path. A stale socket and a live owner are handled as before.
+  path. A stale socket and a live owner are handled as before. (`a864869`)
 - **`spawn` no longer loads extensions twice when no model is specified.** The CLI checks
   the default or fork's model without loading extensions, skills, prompt templates, themes or
-  context files. Only the runner loads them.
+  context files. Only the runner loads them. (`5ce2f8e`)
 - **An agent without an available default model fails before publishing a manifest.** With no
   `--model` and no usable credentials, `spawn` reports `no model with usable credentials
   available` instead of naming the SDK placeholder `unknown/unknown`. The runner no longer
-  stores that placeholder if it reaches the same condition at startup.
+  stores that placeholder if it reaches the same condition at startup. (`5ce2f8e`)
 
 ## 0.8.0 — 2026-11-29
 
