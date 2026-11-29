@@ -670,7 +670,7 @@ async function main() {
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dock, `${rewriteName}.json`), 'utf8')), manifest('after', 20));
     assert.deepEqual(await tempFiles(dock), [], 'rewrite leaves no temp files');
 
-    let cases = 97;
+    let cases = 100;
     if (process.platform === 'win32') {
       console.log('regression: SKIPPED 5 Unix socket acquisition cases (Windows uses named pipes)');
     } else {
@@ -1160,6 +1160,9 @@ async function main() {
     await fs.writeFile(switchFile, `${JSON.stringify(switchManifest)}\n`);
     assert.deepEqual(await runOwnedNode(sandbox, cli, ['set', switchName, '--model', 'regress/alpha-10']), { code: 0, signal: null, stdout: `${switchName} model=regress/alpha-10 thinking=low flags=["a"] system-prompt=- tools=-\n`, stderr: '' });
     assert.deepEqual(JSON.parse(await fs.readFile(switchFile, 'utf8')), { ...switchManifest, model: 'regress/alpha-10' }, 'set persists the new model and keeps everything else');
+
+    const missingSet = await runOwnedNode(sandbox, cli, ['set', switchName, '--model', 'regress/zzz']);
+    assert.deepEqual(missingSet, { code: 1, signal: null, stdout: '', stderr: 'preflight failed: model regress/zzz not found (see: pi-dock models); no agent was changed\n' });
 
     const closedName = `closed-${randomUUID()}`;
     await writeSetFixture(dock, closedName);
@@ -2200,13 +2203,38 @@ async function main() {
     // An invalid models.json does not prevent a runner from using a built-in model.
     await fs.writeFile(path.join(sandbox, 'agent', 'models.json'), '{');
     const badModelsName = `bad-models-${randomUUID()}`;
-    const builtin = 'anthropic/claude-haiku-4-5';
-    const badModels = own(launchRunner(sandbox, ['--name', badModelsName, '--cwd', runnerCwd, '--model', builtin, '--create']), badModelsName);
-    assert.equal((await waitForStatus(pipePath(badModelsName)))?.model, builtin, 'the runner answers on its built-in model');
-    const warnings = (await logEvents(dock, badModelsName)).filter(({ event }) => event === 'diagnostic');
-    assert.deepEqual(warnings.map(({ type }) => type), ['warning']);
-    assert.match(warnings[0].message, /^models\.json error: Failed to parse models\.json:/);
-    await stop(badModelsName, badModels);
+    const builtin = 'anthropic/claude-haiku-4-5-20251001';
+    const catalogEnv = { ...sandboxEnv(sandbox), ANTHROPIC_API_KEY: 'regression-fixture' };
+    const catalogCli = (...args) => runOwnedNode(sandbox, cli, args, runnerCwd, catalogEnv);
+    assert.deepEqual(await catalogCli('models', builtin), exited(0, [
+      'model                                context  max-out  thinking  images',
+      'anthropic/claude-haiku-4-5-20251001  200K     64K      yes       yes',
+      '',
+    ].join('\n'), ''));
+    assert.deepEqual(await catalogCli('spawn', '--name', badModelsName, '--model', builtin), exited(0, `${badModelsName} idle ${builtin}\n`, ''));
+    let catalogDetail;
+    try {
+      assert.equal((await request(pipePath(badModelsName), { cmd: 'status' })).model, builtin, 'the runner answers on its built-in model');
+      const warnings = (await logEvents(dock, badModelsName)).filter(({ event }) => event === 'diagnostic');
+      assert.deepEqual(warnings.map(({ type }) => type), ['warning']);
+      assert.match(warnings[0].message, /^models\.json error: Failed to parse models\.json:/);
+      catalogDetail = warnings[0].message.slice('models.json error: '.length);
+    } finally {
+      assert.deepEqual(await catalogCli('stop', badModelsName), exited(0, `${badModelsName} stopped\n`, ''));
+    }
+    assert.deepEqual(await catalogCli('set', badModelsName, '--model', builtin), exited(0, `${badModelsName} model=${builtin} thinking=- flags=[] system-prompt=- tools=-\n`, ''));
+
+    // The same catalog detail belongs after the primary failure, including its no-agent suffix.
+    const lostModel = 'regress/alpha-2';
+    const badSpawnName = `bad-preflight-${randomUUID()}`;
+    const notFound = `preflight failed: model ${lostModel} not found (see: pi-dock models)`;
+    const context = `\nModel catalog: ${catalogDetail}\n`;
+    assert.deepEqual(await catalogCli('models', lostModel), exited(1, '', `no available models match ${lostModel}${context}`));
+    assert.deepEqual(await catalogCli('spawn', '--name', badSpawnName, '--model', lostModel), exited(1, '', `${notFound}; no agent was created${context}`));
+    await assert.rejects(fs.access(manifestPath(badSpawnName)), { code: 'ENOENT' });
+    const beforeBadSet = await fs.readFile(manifestPath(badModelsName));
+    assert.deepEqual(await catalogCli('set', badModelsName, '--model', lostModel), exited(1, '', `${notFound}; no agent was changed${context}`));
+    assert.deepEqual(await fs.readFile(manifestPath(badModelsName)), beforeBadSet);
 
     console.log(`regression: ${cases} cases passed`);
   } catch (error) {

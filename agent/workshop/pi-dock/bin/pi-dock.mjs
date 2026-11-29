@@ -309,15 +309,22 @@ function reportHandshakeFailure(name) {
   }
 }
 
+// Keep catalog diagnostics separate from the failure: they are context, not necessarily its cause.
+function modelError(modelRuntime, message) {
+  const error = new Error(message);
+  error.catalogDetail = modelRuntime.getError();
+  return error;
+}
+
+function failWithCatalogDetail(message, detail) {
+  fail(detail ? `${message}\nModel catalog: ${detail}` : message);
+}
+
 async function verifyModelAuth(modelRuntime, model) {
   const available = await modelRuntime.getAvailable();
   const configured = available.some((candidate) => candidate.provider === model.provider && candidate.id === model.id);
-  if (!configured) {
-    throw new Error(`no usable credentials for ${model.provider}/${model.id}`);
-  }
-
-  if (!(await modelRuntime.getAuth(model))) {
-    throw new Error(`no usable credentials for ${model.provider}/${model.id}`);
+  if (!configured || !(await modelRuntime.getAuth(model))) {
+    throw modelError(modelRuntime, `no usable credentials for ${model.provider}/${model.id}`);
   }
 }
 
@@ -356,7 +363,7 @@ async function preflightSpawn(cwd, modelSpec, forkFile) {
       const hint = matches.length === 0
         ? 'see: pi-dock models'
         : `did you mean: ${matches.slice(0, 5).join(', ')}${matches.length > 5 ? ', …' : ''}; see: pi-dock models ${modelSpec}`;
-      throw new Error(`model ${modelSpec} not found (${hint})`);
+      throw modelError(modelRuntime, `model ${modelSpec} not found (${hint})`);
     }
 
     await verifyModelAuth(modelRuntime, model);
@@ -375,7 +382,7 @@ async function preflightSpawn(cwd, modelSpec, forkFile) {
     }));
 
     if (!session.model) {
-      throw new Error('no model with usable credentials available');
+      throw modelError(modelRuntime, 'no model with usable credentials available');
     }
 
     await verifyModelAuth(modelRuntime, session.model);
@@ -472,7 +479,7 @@ async function spawnCommand(argv) {
   try {
     await preflightSpawn(cwd, values.model, forkFile);
   } catch (error) {
-    fail(`preflight failed: ${error.message}; no agent was created`);
+    failWithCatalogDetail(`preflight failed: ${error.message}; no agent was created`, error.catalogDetail);
   }
 
   const child = launchRunner(name, {
@@ -678,9 +685,10 @@ function formatTokenCount(count) {
 async function modelsCommand(argv) {
   const { positionals: [filter = ''] } = parseCommand(argv, {}, 1);
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
-  const models = await matchingModels(await ModelRuntime.create(), filter);
+  const modelRuntime = await ModelRuntime.create();
+  const models = await matchingModels(modelRuntime, filter);
   if (models.length === 0) {
-    fail(filter ? `no available models match ${filter}` : 'no available models');
+    failWithCatalogDetail(filter ? `no available models match ${filter}` : 'no available models', modelRuntime.getError());
   }
 
   const rows = [
@@ -808,7 +816,7 @@ async function setCommand(argv) {
     try {
       await preflightSpawn(manifest.cwd, values.model);
     } catch (error) {
-      fail(`preflight failed: ${error.message}; no agent was changed`);
+      failWithCatalogDetail(`preflight failed: ${error.message}; no agent was changed`, error.catalogDetail);
     }
   }
 

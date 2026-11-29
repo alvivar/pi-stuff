@@ -51,6 +51,9 @@ their version is cut, so a new entry may not have one yet.
 
 ### Fixed
 
+- **Model errors include details from the catalog when available.** If `models` finds no match
+  or `spawn` or `set` cannot find or authorize a model, the CLI prints the catalog detail after
+  the error. A successful command prints no catalog warning.
 - **The CLI no longer passes the terminal's `OSC7577_TOKEN` to extensions or runners.** It
   clears the program resume token before `spawn` loads extensions to choose a model.
 
