@@ -86,6 +86,7 @@ interface ActiveTurn {
 	sessionId: string;
 	cwd: string;
 	startedAt: number;
+	lastAssistantTimestamp: number;
 	isSummaryCall: boolean;
 	contextMessages: Message[];
 	output: AssistantMessage;
@@ -461,6 +462,18 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	function flushTurnActions(turn: ActiveTurn, assistantTimestamp: number): void {
+		if (turn.isSummaryCall || turn.tools.length === 0) return;
+		pi.appendEntry<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, {
+			assistantTimestamp,
+			tools: turn.tools.slice(0, MAX_STORED_TOOLS),
+			totalCount: turn.tools.length,
+			durationMs: Math.max(0, Date.now() - turn.startedAt),
+		});
+		turn.tools = [];
+		turn.toolStartTimes.clear();
+	}
+
 	function flushQueuedMcpCalls(turn: ActiveTurn): void {
 		if (!turn.stream || turn.queuedMcpCalls.length === 0) return;
 		const batch = turn.queuedMcpCalls.splice(0);
@@ -485,6 +498,7 @@ export default function (pi: ExtensionAPI) {
 		turn.detachAbort?.();
 		turn.detachAbort = undefined;
 		clearWidget();
+		flushTurnActions(turn, turn.output.timestamp);
 		finishedStream.push({ type: "done", reason: "toolUse", message: turn.output });
 		finishedStream.end();
 	}
@@ -533,11 +547,17 @@ export default function (pi: ExtensionAPI) {
 				break;
 			case "tool_call":
 			case "tool_call_update": {
-				// Bridged Pi tools render natively in Pi's transcript; track their ids so updates stay hidden too.
+				// Bridged Pi tools render natively in Pi's transcript; update_steps is already shown via plan updates.
 				const id = String(u.toolCallId ?? "");
 				const rawName = String(u.name ?? "");
 				const rawTitle = String(u.title ?? "");
-				if (turn.ignoredToolCallIds.has(id) || rawName.startsWith(MCP_TOOL_PREFIX) || rawTitle.includes(MCP_TOOL_PREFIX)) {
+				const isIgnoredTool =
+					turn.ignoredToolCallIds.has(id) ||
+					rawName.startsWith(MCP_TOOL_PREFIX) ||
+					rawTitle.includes(MCP_TOOL_PREFIX) ||
+					rawName === "update_steps" ||
+					rawTitle === "Run update_steps";
+				if (isIgnoredTool) {
 					if (id) turn.ignoredToolCallIds.add(id);
 					break;
 				}
@@ -717,6 +737,10 @@ export default function (pi: ExtensionAPI) {
 	): AssistantMessageEventStream {
 		const stream = createAssistantMessageEventStream();
 		const output = createEmptyAssistantMessage(model);
+		// Ensure distinct monotonic timestamps across MCP segments so handoff lookup never collides.
+		output.timestamp = Math.max(output.timestamp, turn.lastAssistantTimestamp + 1);
+		turn.lastAssistantTimestamp = output.timestamp;
+		turn.startedAt = Date.now();
 
 		turn.contextMessages = context.messages;
 		turn.output = output;
@@ -837,6 +861,7 @@ export default function (pi: ExtensionAPI) {
 					sessionId,
 					cwd,
 					startedAt: Date.now(),
+					lastAssistantTimestamp: output.timestamp,
 					isSummaryCall,
 					contextMessages: context.messages,
 					output,
@@ -901,14 +926,7 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				clearWidget();
-				if (!isSummaryCall && turn.tools.length > 0) {
-					pi.appendEntry<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, {
-						assistantTimestamp: finalOutput.timestamp,
-						tools: turn.tools.slice(0, MAX_STORED_TOOLS),
-						totalCount: turn.tools.length,
-						durationMs: Math.max(0, Date.now() - turn.startedAt),
-					});
-				}
+				flushTurnActions(turn, finalOutput.timestamp);
 
 				const piSessionId = activeCtx?.sessionManager.getSessionId();
 				if (!isSummaryCall && piSessionId) {

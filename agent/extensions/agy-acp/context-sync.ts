@@ -39,7 +39,7 @@ export interface SessionEntryLike {
 
 export interface AgyToolRecord {
 	id: string;
-	title: string;
+	title?: string;
 	name?: string;
 	kind?: string;
 	status?: string;
@@ -307,7 +307,7 @@ export function formatToolSummaryForTranscript(tools: AgyToolRecord[], totalCoun
 		const icon = failed ? "✗" : completed ? "✓" : "…";
 		const kind = t.kind ? `${t.kind}: ` : "";
 		const exitNote = t.exitCode !== undefined && t.exitCode !== 0 ? ` (exit ${t.exitCode})` : "";
-		return `- ${icon} ${kind}${t.target || t.title}${exitNote}`;
+		return `- ${icon} ${kind}${t.target || t.title || t.name || "tool"}${exitNote}`;
 	});
 	if (total > shown.length) {
 		lines.push(`- … (${total - shown.length} more internal actions)`);

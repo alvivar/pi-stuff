@@ -31,6 +31,7 @@ const MAX_COLLAPSED_ROWS = 4;
 export const MAX_STORED_TOOLS = 50;
 const MAX_PREVIEW_LINES = 6;
 const MAX_PREVIEW_CHARS = 400;
+const MAX_TARGET_CHARS = 200;
 
 function normalizePath(rawPath: string, cwd: string): string {
 	// agy on Windows sometimes prefixes absolute paths with a leading slash ("/C:/...").
@@ -45,6 +46,11 @@ function normalizePath(rawPath: string, cwd: string): string {
 
 function singleLine(text: string): string {
 	return text.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+}
+
+function clipInline(text: string, max = MAX_TARGET_CHARS): string {
+	const clean = singleLine(text);
+	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
 function stripControlChars(text: string): string {
@@ -78,6 +84,7 @@ function resolveVerb(kind?: string, name?: string): string {
 			grep_search: "search",
 			find_by_name: "find",
 			search_web: "web",
+			manage_task: "task",
 		};
 		return map[name] ?? name;
 	}
@@ -87,10 +94,10 @@ function resolveVerb(kind?: string, name?: string): string {
 function extractTarget(u: any, cwd: string): string | undefined {
 	const input = (u.rawInput && typeof u.rawInput === "object" ? u.rawInput : u.args) as Record<string, any> | undefined;
 	if (typeof input?.CommandLine === "string" && input.CommandLine.trim()) {
-		return singleLine(input.CommandLine);
+		return clipInline(input.CommandLine);
 	}
 	if (typeof input?.command === "string" && input.command.trim()) {
-		return singleLine(input.command);
+		return clipInline(input.command);
 	}
 
 	const rawPath: string | undefined =
@@ -102,21 +109,27 @@ function extractTarget(u: any, cwd: string): string | undefined {
 		const display = normalizePath(rawPath, cwd);
 		const start = typeof input?.StartLine === "number" ? input.StartLine : undefined;
 		const end = typeof input?.EndLine === "number" ? input.EndLine : undefined;
-		if (start !== undefined && end !== undefined) return `${display}:${start}-${end}`;
-		if (start !== undefined) return `${display}:${start}`;
-		return display;
+		if (start !== undefined && end !== undefined) return clipInline(`${display}:${start}-${end}`);
+		if (start !== undefined) return clipInline(`${display}:${start}`);
+		return clipInline(display);
 	}
 
-	if (typeof input?.Query === "string" && input.Query.trim()) return singleLine(input.Query);
-	if (typeof input?.query === "string" && input.query.trim()) return singleLine(input.query);
-	if (typeof input?.Pattern === "string" && input.Pattern.trim()) return singleLine(input.Pattern);
+	if (typeof input?.Action === "string" && input.Action.trim()) {
+		const action = input.Action.trim();
+		const taskId = typeof input?.TaskId === "string" && input.TaskId.trim() ? ` ${input.TaskId.trim()}` : "";
+		return clipInline(`${action}${taskId}`);
+	}
+
+	if (typeof input?.Query === "string" && input.Query.trim()) return clipInline(input.Query);
+	if (typeof input?.query === "string" && input.query.trim()) return clipInline(input.query);
+	if (typeof input?.Pattern === "string" && input.Pattern.trim()) return clipInline(input.Pattern);
 	return undefined;
 }
 
 function formatDisplayTitle(rawTitle: unknown, cwd: string): string | undefined {
 	if (typeof rawTitle !== "string" || !rawTitle.trim()) return undefined;
-	const cleaned = rawTitle.replace(/^File\s+/, "");
-	return /^(\/?[A-Za-z]:[\\/]|\/)/.test(cleaned) ? normalizePath(cleaned, cwd) : singleLine(cleaned);
+	const cleaned = rawTitle.replace(/^File\s+/, "").replace(/^Run\s+/, "");
+	return /^(\/?[A-Za-z]:[\\/]|\/)/.test(cleaned) ? clipInline(normalizePath(cleaned, cwd)) : clipInline(cleaned);
 }
 
 function extractOutputPreview(u: any): string | undefined {
@@ -175,23 +188,33 @@ export function upsertAcpToolRecord(
 		if (id) startedAtMap.set(id, now);
 		record = {
 			id,
-			title: rawTitle || rawName || "tool",
+			...(target ? { target } : { title: rawTitle || rawName || "tool" }),
 			...(rawName ? { name: rawName } : {}),
 			...(rawKind ? { kind: rawKind } : {}),
 			status: rawStatus || "in_progress",
-			...(target ? { target } : {}),
 		};
 		tools.push(record);
 	} else {
-		if (rawTitle) record.title = rawTitle;
 		if (rawName) record.name = rawName;
 		if (rawKind) record.kind = rawKind;
 		if (rawStatus) record.status = rawStatus;
-		if (target) record.target = target;
+		if (target) {
+			record.target = target;
+			delete record.title;
+		} else if (!record.target && rawTitle) {
+			record.title = rawTitle;
+		}
 	}
 
 	if (exitCode !== undefined) record.exitCode = exitCode;
-	if (outputPreview !== undefined) record.outputPreview = outputPreview;
+	const isRead = record.kind === "read" || record.name === "read_file";
+	const isFailed = record.status === "failed" || (record.exitCode !== undefined && record.exitCode !== 0);
+	if (outputPreview !== undefined) {
+		if (!isRead || isFailed) record.outputPreview = outputPreview;
+		else delete record.outputPreview;
+	} else if (isRead && !isFailed && record.status === "completed") {
+		delete record.outputPreview;
+	}
 	if (record.status === "completed" || record.status === "failed") {
 		const start = id ? startedAtMap.get(id) : undefined;
 		if (start !== undefined && record.durationMs === undefined) {
@@ -220,7 +243,7 @@ function formatToolRow(
 			: theme.fg("warning", spinnerFrame ?? "…");
 
 	const verb = resolveVerb(t.kind, t.name).padEnd(6);
-	const target = t.target || t.title;
+	const target = t.target || t.title || t.name || "tool";
 	const meta: string[] = [];
 	if (t.exitCode !== undefined && t.exitCode !== 0) {
 		meta.push(theme.fg("error", `exit ${t.exitCode}`));
