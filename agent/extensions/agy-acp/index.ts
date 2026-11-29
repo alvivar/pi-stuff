@@ -163,9 +163,9 @@ const DEFAULT_MODELS: Model<Api>[] = DEFAULT_CATALOG.map(toModel);
 function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] | undefined {
 	const configOptions: any[] = Array.isArray(res?.configOptions) ? res.configOptions : [];
 	const modelOpt = configOptions.find((o) => o?.id === "model" || o?.category === "model");
-	const availableModels: { modelId: string; name: string }[] = Array.isArray(res?.models?.availableModels)
-		? res.models.availableModels
-		: [];
+	const rawAvailable = res?.models?.availableModels;
+	if (rawAvailable !== undefined && !Array.isArray(rawAvailable)) return undefined;
+	const availableModels: { modelId: string; name: string }[] = rawAvailable ?? [];
 	if (!Array.isArray(modelOpt?.options) || modelOpt.options.length === 0) return undefined;
 
 	const entries: ModelCatalogEntry[] = [];
