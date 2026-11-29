@@ -161,16 +161,22 @@ function toModel(entry: ModelCatalogEntry): Model<Api> {
 const DEFAULT_MODELS: Model<Api>[] = DEFAULT_CATALOG.map(toModel);
 
 function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] | undefined {
-	const configOptions: any[] = res?.configOptions ?? [];
-	const modelOpt = configOptions.find((o) => o.id === "model" || o.category === "model");
-	const availableModels: { modelId: string; name: string }[] = res?.models?.availableModels ?? [];
-	if (!modelOpt?.options?.length) return undefined;
+	const configOptions: any[] = Array.isArray(res?.configOptions) ? res.configOptions : [];
+	const modelOpt = configOptions.find((o) => o?.id === "model" || o?.category === "model");
+	const availableModels: { modelId: string; name: string }[] = Array.isArray(res?.models?.availableModels)
+		? res.models.availableModels
+		: [];
+	if (!Array.isArray(modelOpt?.options) || modelOpt.options.length === 0) return undefined;
 
-	return modelOpt.options.map((opt: any) => {
-		const id = String(opt.value);
+	const entries: ModelCatalogEntry[] = [];
+	for (const opt of modelOpt.options) {
+		const id = typeof opt?.value === "string" ? opt.value.trim() : "";
+		if (!id) return undefined;
 		const levels = THOUGHT_LEVEL_ORDER.filter((lvl) => availableModels.some((m) => m.modelId === `${id}-${lvl}`));
-		return { id, name: String(opt.name ?? id), ...guessWindow(id), thoughtLevels: levels };
-	});
+		const name = typeof opt.name === "string" && opt.name.trim() ? opt.name : id;
+		entries.push({ id, name, ...guessWindow(id), thoughtLevels: levels });
+	}
+	return entries;
 }
 
 export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined): Model<Api>[] {
@@ -279,6 +285,7 @@ export default function (pi: ExtensionAPI) {
 	let clientCwd: string | undefined;
 	let starting: Promise<AcpClient> | undefined;
 	const activeRefreshClients = new Set<AcpClient>();
+	let shuttingDown = false;
 	const sessionConfigs = new Map<string, SessionConfig>();
 	let syncState: AgySyncState | undefined;
 	let activeCtx: ExtensionContext | undefined;
@@ -328,6 +335,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const shutdown = () => {
+		shuttingDown = true;
 		for (const c of activeRefreshClients) c.kill();
 		activeRefreshClients.clear();
 		resetClient();
@@ -962,10 +970,9 @@ export default function (pi: ExtensionAPI) {
 		return stream;
 	}
 
-	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[] | undefined> {
-		if (signal.aborted) return undefined;
+	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[]> {
 		const cwd = activeCtx?.cwd ?? process.cwd();
-		// Always isolate catalog probes in an ephemeral process so aborts never leak pending requests onto the chat client.
+		// Isolated ephemeral process per refresh generation (Pi replaces prior generations by aborting signal).
 		const ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
 		activeRefreshClients.add(ephemeral);
 		const onAbort = () => ephemeral.kill();
@@ -974,20 +981,9 @@ export default function (pi: ExtensionAPI) {
 			await ephemeral.start();
 			// ACP has no standalone models/list endpoint; models are returned by session/new.
 			const res: any = await ephemeral.request("session/new", { cwd, mcpServers: [] });
-			let parsed: ModelCatalogEntry[] | undefined;
-			try {
-				parsed = parseCatalogFromSessionResult(res);
-			} finally {
-				if (res?.sessionId && ephemeral.isAlive && !signal.aborted) {
-					await ephemeral.request("session/close", { sessionId: res.sessionId }).catch(() => {});
-				}
-			}
-			if (signal.aborted) return undefined;
-			if (!parsed) throw new Error("agy session/new did not return a model catalog");
+			const parsed = parseCatalogFromSessionResult(res);
+			if (!parsed) throw new Error("agy session/new did not return a valid model catalog");
 			return parsed.map(toModel);
-		} catch (err) {
-			if (signal.aborted) return undefined;
-			throw err;
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 			activeRefreshClients.delete(ephemeral);
@@ -1005,11 +1001,11 @@ export default function (pi: ExtensionAPI) {
 		async refreshModels(context: RefreshModelsContext) {
 			const storedModels = fromStoredModels(context.stored);
 			const fallback = storedModels.length > 0 ? storedModels : DEFAULT_MODELS;
-			if (!context.allowNetwork || context.signal.aborted) return fallback;
+			if (shuttingDown || !context.allowNetwork || context.signal.aborted) return fallback;
 			if (!context.force && storedModels.length > 0 && isCatalogFresh(context.stored)) return storedModels;
 
 			const fetched = await fetchLiveCatalog(context.signal);
-			if (!fetched || context.signal.aborted) return fallback;
+			if (shuttingDown || context.signal.aborted) return fallback;
 
 			await context.publish({
 				persist: {
