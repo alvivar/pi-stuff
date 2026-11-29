@@ -21,7 +21,7 @@ import {
 	type ToolResultMessage,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ProviderChatModelConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AcpClient, resolveAgyBinary } from "./acp-client.ts";
 import {
 	type AgyActionsEntryData,
@@ -128,7 +128,7 @@ function guessWindow(modelId: string): { contextWindow: number; maxTokens: numbe
 	return { contextWindow: 1_048_576, maxTokens: 65_536 };
 }
 
-function buildThinkingLevelMap(levels: AcpThoughtLevel[]): ProviderChatModelConfig["thinkingLevelMap"] {
+function buildThinkingLevelMap(levels: AcpThoughtLevel[]): Model<Api>["thinkingLevelMap"] {
 	if (levels.length === 0) return undefined;
 	return {
 		off: null,
@@ -140,13 +140,15 @@ function buildThinkingLevelMap(levels: AcpThoughtLevel[]): ProviderChatModelConf
 	};
 }
 
-function toProviderModel(entry: ModelCatalogEntry): ProviderChatModelConfig {
+function toModel(entry: ModelCatalogEntry): Model<Api> {
 	const thinkingLevelMap = buildThinkingLevelMap(entry.thoughtLevels);
 	return {
 		type: "chat",
 		id: entry.id,
 		name: entry.name,
 		api: API_NAME,
+		provider: PROVIDER_NAME,
+		baseUrl: BASE_URL,
 		reasoning: entry.thoughtLevels.length > 0,
 		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		input: ["text", "image"],
@@ -156,11 +158,13 @@ function toProviderModel(entry: ModelCatalogEntry): ProviderChatModelConfig {
 	};
 }
 
-function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] {
+const DEFAULT_MODELS: Model<Api>[] = DEFAULT_CATALOG.map(toModel);
+
+function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] | undefined {
 	const configOptions: any[] = res?.configOptions ?? [];
 	const modelOpt = configOptions.find((o) => o.id === "model" || o.category === "model");
 	const availableModels: { modelId: string; name: string }[] = res?.models?.availableModels ?? [];
-	if (!modelOpt?.options?.length) return DEFAULT_CATALOG;
+	if (!modelOpt?.options?.length) return undefined;
 
 	return modelOpt.options.map((opt: any) => {
 		const id = String(opt.value);
@@ -169,36 +173,15 @@ function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] {
 	});
 }
 
-function toPersistedModel(model: ProviderChatModelConfig): Model<Api> {
-	return {
-		...model,
-		type: "chat",
-		api: model.api ?? API_NAME,
-		provider: PROVIDER_NAME,
-		baseUrl: BASE_URL,
-	};
-}
-
-export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined): ProviderChatModelConfig[] {
+export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined): Model<Api>[] {
 	if (!stored?.models?.length) return [];
-	const models: ProviderChatModelConfig[] = [];
+	const models: Model<Api>[] = [];
 	for (const m of stored.models) {
 		if (m.provider !== PROVIDER_NAME) continue;
 		if ("type" in m && m.type && m.type !== "chat") continue;
 		const chat = m as Model<Api>;
 		if (!chat.id || typeof chat.contextWindow !== "number" || typeof chat.maxTokens !== "number") continue;
-		models.push({
-			type: "chat",
-			id: chat.id,
-			name: chat.name || chat.id,
-			api: chat.api || API_NAME,
-			reasoning: Boolean(chat.reasoning),
-			...(chat.thinkingLevelMap ? { thinkingLevelMap: chat.thinkingLevelMap } : {}),
-			input: Array.isArray(chat.input) && chat.input.length > 0 ? chat.input : ["text", "image"],
-			cost: chat.cost ?? ZERO_COST,
-			contextWindow: chat.contextWindow,
-			maxTokens: chat.maxTokens,
-		});
+		models.push(chat);
 	}
 	return models;
 }
@@ -310,13 +293,18 @@ export function findContinuationResults(
 	return { results, steeredContent: steeredMessages.flat() };
 }
 
+interface InFlightRefresh {
+	promise: Promise<Model<Api>[]>;
+	consumers: number;
+	ephemeral?: AcpClient;
+	cancelled: boolean;
+}
+
 export default function (pi: ExtensionAPI) {
 	let client: AcpClient | undefined;
 	let clientCwd: string | undefined;
 	let starting: Promise<AcpClient> | undefined;
-	let cachedCatalogModels: ProviderChatModelConfig[] = DEFAULT_CATALOG.map(toProviderModel);
-	let refreshInFlight: Promise<ProviderChatModelConfig[]> | undefined;
-	let refreshClient: AcpClient | undefined;
+	let refreshInFlight: InFlightRefresh | undefined;
 	const sessionConfigs = new Map<string, SessionConfig>();
 	let syncState: AgySyncState | undefined;
 	let activeCtx: ExtensionContext | undefined;
@@ -365,9 +353,17 @@ export default function (pi: ExtensionAPI) {
 		sessionConfigs.clear();
 	};
 
+	const cancelRefresh = (op: InFlightRefresh) => {
+		op.cancelled = true;
+		if (refreshInFlight === op) refreshInFlight = undefined;
+		if (op.ephemeral) {
+			op.ephemeral.kill();
+			op.ephemeral = undefined;
+		}
+	};
+
 	const shutdown = () => {
-		refreshClient?.kill();
-		refreshClient = undefined;
+		if (refreshInFlight) cancelRefresh(refreshInFlight);
 		resetClient();
 		mcpBridge.close();
 	};
@@ -966,39 +962,71 @@ export default function (pi: ExtensionAPI) {
 		return stream;
 	}
 
-	function fetchLiveCatalog(): Promise<ProviderChatModelConfig[]> {
-		if (refreshInFlight) return refreshInFlight;
+	function startLiveCatalogRefresh(): InFlightRefresh {
 		const cwd = activeCtx?.cwd ?? process.cwd();
-		const run = (async () => {
+		const op: InFlightRefresh = {
+			promise: Promise.resolve([]),
+			consumers: 0,
+			cancelled: false,
+		};
+		const run = (async (): Promise<Model<Api>[]> => {
 			// Reuse an already-running session client; otherwise use an ephemeral process so non-agy tabs stay idle-free.
 			let ephemeral: AcpClient | undefined;
 			const activeClient = client?.isAlive
 				? client
 				: (() => {
 						ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
-						refreshClient = ephemeral;
+						op.ephemeral = ephemeral;
 						return ephemeral;
 					})();
 			try {
 				if (ephemeral) await ephemeral.start();
+				if (op.cancelled) throw new Error("Catalog refresh aborted");
 				// ACP has no standalone models/list endpoint; models are returned by session/new.
 				const res: any = await activeClient.request("session/new", { cwd, mcpServers: [] });
-				const catalog = parseCatalogFromSessionResult(res).map(toProviderModel);
+				const parsed = parseCatalogFromSessionResult(res);
 				try {
-					await activeClient.request("session/close", { sessionId: res.sessionId });
+					if (res?.sessionId) await activeClient.request("session/close", { sessionId: res.sessionId });
 				} catch {}
-				cachedCatalogModels = catalog;
-				return catalog;
+				if (op.cancelled) throw new Error("Catalog refresh aborted");
+				if (!parsed) throw new Error("agy session/new did not return a model catalog");
+				return parsed.map(toModel);
 			} finally {
 				if (ephemeral) {
-					if (refreshClient === ephemeral) refreshClient = undefined;
+					if (op.ephemeral === ephemeral) op.ephemeral = undefined;
 					ephemeral.kill();
 				}
-				if (refreshInFlight === run) refreshInFlight = undefined;
 			}
 		})();
-		refreshInFlight = run;
-		return run;
+		op.promise = run;
+		refreshInFlight = op;
+		void run
+			.finally(() => {
+				if (refreshInFlight === op) refreshInFlight = undefined;
+			})
+			.catch(() => {});
+		return op;
+	}
+
+	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[] | undefined> {
+		if (signal.aborted) return undefined;
+		const op = refreshInFlight ?? startLiveCatalogRefresh();
+		op.consumers++;
+		let released = false;
+		const release = () => {
+			if (released) return;
+			released = true;
+			op.consumers--;
+			if (op.consumers === 0) cancelRefresh(op);
+		};
+		const onAbort = () => release();
+		signal.addEventListener("abort", onAbort, { once: true });
+		try {
+			return await raceAbort(op.promise, signal);
+		} finally {
+			signal.removeEventListener("abort", onAbort);
+			release();
+		}
 	}
 
 	pi.registerProvider(PROVIDER_NAME, {
@@ -1007,19 +1035,19 @@ export default function (pi: ExtensionAPI) {
 		// Non-empty sentinel so Pi marks auth configured; agy handles Google authentication itself.
 		apiKey: "agy-acp",
 		api: API_NAME,
-		models: cachedCatalogModels,
+		models: DEFAULT_MODELS,
 		async refreshModels(context: RefreshModelsContext) {
 			const storedModels = fromStoredModels(context.stored);
-			if (storedModels.length > 0) cachedCatalogModels = storedModels;
-			if (!context.allowNetwork || context.signal.aborted) return cachedCatalogModels;
+			const fallback = storedModels.length > 0 ? storedModels : DEFAULT_MODELS;
+			if (!context.allowNetwork || context.signal.aborted) return fallback;
 			if (!context.force && storedModels.length > 0 && isCatalogFresh(context.stored)) return storedModels;
 
-			const fetched = await raceAbort(fetchLiveCatalog(), context.signal);
-			if (!fetched || context.signal.aborted) return cachedCatalogModels;
+			const fetched = await fetchLiveCatalog(context.signal);
+			if (!fetched || context.signal.aborted) return fallback;
 
 			await context.publish({
 				persist: {
-					models: fetched.map(toPersistedModel),
+					models: fetched,
 					checkedAt: Date.now(),
 				},
 			});
