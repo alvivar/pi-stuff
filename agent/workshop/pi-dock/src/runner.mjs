@@ -96,12 +96,11 @@ function textFromMessage(message) {
     .trim();
 }
 
-function closeServerThenExit(code) {
-  if (!server?.listening) {
-    process.exit(code);
+async function closeServerThenExit(code) {
+  if (server?.listening) {
+    await new Promise((resolve) => server.close(resolve));
   }
-
-  server.close(() => process.exit(code));
+  process.exit(code);
 }
 
 async function shutdown(event, details, code) {
@@ -135,7 +134,7 @@ async function shutdown(event, details, code) {
     appendLog({ event: 'dropped', ids: dropped });
   }
   appendLog({ event, ...(interrupted && { id: interrupted }), ...details });
-  closeServerThenExit(code);
+  await closeServerThenExit(code);
 }
 
 function fail(error) {
@@ -465,11 +464,21 @@ try {
       await writeManifest(name, manifest);
     } catch (error) {
       if (error instanceof ManifestExistsError) {
-        session.dispose();
-        if (unpublishedFork) {
-          rmSync(unpublishedFork);
+        // Release pending requests as terminal. This manifest is not ours: never log its failure.
+        terminal = true;
+        settleStartup();
+        let code = 0;
+        try {
+          session.dispose();
+          await session.modelRuntime.settleCredentialWrites();
+          if (unpublishedFork) {
+            rmSync(unpublishedFork);
+          }
+        } catch (cleanupError) {
+          console.error(`cannot clean up losing runner ${name}: ${cleanupError.message}`);
+          code = 1;
         }
-        process.exit(0);
+        await closeServerThenExit(code);
       }
       throw error;
     }

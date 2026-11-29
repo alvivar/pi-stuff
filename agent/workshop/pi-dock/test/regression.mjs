@@ -103,6 +103,13 @@ async function worker(action, name, id) {
       return;
     }
 
+    if (action === 'rewrite-cleanup-failure') {
+      // The destination is a directory, so rename fails. Simulate a second error removing the temp.
+      fs.rm = async () => { throw new Error('injected rm failure'); };
+      await rewriteManifest(name, manifest(id));
+      throw new Error('unexpected successful rewrite');
+    }
+
     if (action === 'rewrite-check') {
       const target = path.join(os.homedir(), '.pi', 'dock', `${name}.json`);
       for (let revision = 1; revision <= 20; revision += 1) {
@@ -591,6 +598,7 @@ async function main() {
   const ownedRunnerPipes = new Map();
   const provider = await startFauxProvider();
   let primaryError;
+  const cleanupErrors = [];
   try {
     const validNames = [
       'a', 'haiku1', 'dockcheck-202610', 'segmented.name-part_1', 'a.b.c',
@@ -670,7 +678,16 @@ async function main() {
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dock, `${rewriteName}.json`), 'utf8')), manifest('after', 20));
     assert.deepEqual(await tempFiles(dock), [], 'rewrite leaves no temp files');
 
-    let cases = 102;
+    const badRename = 'manifest-bad-rename';
+    await fs.mkdir(manifestPath(badRename));
+    const cleanupFailure = await runWorker(sandbox, 'rewrite-cleanup-failure', badRename);
+    assert.equal(cleanupFailure.ok, false);
+    assert.match(cleanupFailure.error, /rename .*; cannot remove temporary manifest .*: injected rm failure$/);
+    await fs.rmdir(manifestPath(badRename));
+    const [leftover] = await tempFiles(dock);
+    await fs.unlink(path.join(dock, leftover));
+
+    let cases = 105;
     if (process.platform === 'win32') {
       console.log('regression: SKIPPED 5 Unix socket acquisition cases (Windows uses named pipes)');
     } else {
@@ -1707,6 +1724,13 @@ async function main() {
 
       const sessionsTree = () => treeEntries(path.join(sandbox, 'agent', 'sessions'));
       const beforeRefusedForks = await sessionsTree();
+      // The stopped source already has a manifest. A second create can own the pipe but not
+      // replace that manifest; it must close the socket even if its private fork will not unlink.
+      const loserArgs = ['--name', sourceName, '--cwd', forkCwd, '--fork', sourceFile, '--create'];
+      const loser = own(launchRunner(sandbox, loserArgs), sourceName);
+      assert.deepEqual(await waitForExit(loser), { code: 0, signal: null });
+      assert.equal(await connectResult(pipePath(sourceName)), 'ENOENT', 'loser leaves no stale socket');
+      assert.deepEqual(await sessionsTree(), beforeRefusedForks, 'loser removed its unpublished fork');
       for (const [fork, stderr] of [
         ['missing.jsonl', `cannot access fork source missing.jsonl: ENOENT: no such file or directory, access '${path.join(forkCwd, 'missing.jsonl')}'\n`],
         [sourceId.slice(0, 8), `no session found with id: ${sourceId.slice(0, 8)}\n`],
@@ -1727,6 +1751,23 @@ async function main() {
       await assert.rejects(fs.access(manifestPath(forkTypoName)), { code: 'ENOENT' }, 'a fork that fails startup creates no agent');
       assert.deepEqual(await sessionsTree(), beforeRefusedForks, 'a refused or failed fork leaves no session behind');
       assert.deepEqual(await fs.readFile(tornSource), tornBytes, 'a fork only reads its source');
+
+      const failForkRm = path.join(sandbox, 'fail-fork-rm.mjs');
+      await fs.writeFile(failForkRm, [
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const rm = fs.rmSync;',
+        'fs.rmSync = (file, ...args) => {',
+        "  if (String(file).endsWith('.jsonl')) throw new Error('injected fork removal failure');",
+        '  return rm(file, ...args);',
+        '};',
+        'syncBuiltinESMExports();',
+      ].join('\n'));
+      const beforeCleanupFailure = (await logEvents(dock, sourceName)).length;
+      const losingFork = await runOwnedNode(sandbox, '--import', [pathToFileURL(failForkRm).href, runner, ...loserArgs]);
+      assert.deepEqual(losingFork, exited(1, '', `cannot clean up losing runner ${sourceName}: injected fork removal failure\n`));
+      assert.deepEqual((await logEvents(dock, sourceName)).slice(beforeCleanupFailure).map(({ event }) => event), ['spawned'], 'cleanup failure is not an agent failure');
+      assert.equal(await connectResult(pipePath(sourceName)), 'ENOENT');
     } catch (error) {
       configError = error;
     }
@@ -2213,16 +2254,23 @@ async function main() {
       'anthropic/claude-haiku-4-5-20251001  200K     64K      yes       yes',
       '',
     ].join('\n'), ''));
-    assert.deepEqual(await catalogCli('spawn', '--name', badModelsName, '--model', builtin), exited(0, `${badModelsName} idle ${builtin}\n`, ''));
     let catalogDetail;
     try {
+      assert.deepEqual(await catalogCli('spawn', '--name', badModelsName, '--model', builtin), exited(0, `${badModelsName} idle ${builtin}\n`, ''));
       assert.equal((await request(pipePath(badModelsName), { cmd: 'status' })).model, builtin, 'the runner answers on its built-in model');
       const warnings = (await logEvents(dock, badModelsName)).filter(({ event }) => event === 'diagnostic');
       assert.deepEqual(warnings.map(({ type }) => type), ['warning']);
       assert.match(warnings[0].message, /^models\.json error: Failed to parse models\.json:/);
       catalogDetail = warnings[0].message.slice('models.json error: '.length);
     } finally {
-      assert.deepEqual(await catalogCli('stop', badModelsName), exited(0, `${badModelsName} stopped\n`, ''));
+      try {
+        const stopped = await catalogCli('stop', badModelsName);
+        if (stopped.stderr !== `no such agent: ${badModelsName}\n`) {
+          assert.deepEqual(stopped, exited(0, `${badModelsName} stopped\n`, ''));
+        }
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
     }
     assert.deepEqual(await catalogCli('set', badModelsName, '--model', builtin), exited(0, `${badModelsName} model=${builtin} thinking=- flags=[] system-prompt=- tools=-\n`, ''));
 
@@ -2256,7 +2304,6 @@ async function main() {
     primaryError = error;
   }
 
-  const cleanupErrors = [];
   provider.server.closeAllConnections();
   provider.server.close();
   for (const child of ownedRunners) {

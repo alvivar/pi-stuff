@@ -10,31 +10,21 @@ export class ManifestExistsError extends Error {
   }
 }
 
-async function removeOwnedTempManifest(tmp) {
-  await fs.rm(tmp, { force: true }).catch(() => {});
-}
-
-async function writeTempManifest(name, manifest) {
+// Readers see either the old file or the complete new one.
+async function renameIntoPlace(name, manifest) {
   const tmp = path.join(dockDir(), `${name}.json.${process.pid}.${randomUUID()}.tmp`);
   const body = `${JSON.stringify(manifest)}\n`;
 
   try {
     await fs.writeFile(tmp, body, { flag: 'wx' });
-    return tmp;
-  } catch (error) {
-    await removeOwnedTempManifest(tmp);
-    throw error;
-  }
-}
-
-// Readers see either the old file or the complete new one.
-async function renameIntoPlace(name, manifest) {
-  const tmp = await writeTempManifest(name, manifest);
-
-  try {
     await fs.rename(tmp, manifestPath(name));
-  } finally {
-    await removeOwnedTempManifest(tmp);
+  } catch (error) {
+    try {
+      await fs.rm(tmp, { force: true });
+    } catch (cleanupError) {
+      throw new Error(`${error.message}; cannot remove temporary manifest ${tmp}: ${cleanupError.message}`, { cause: error });
+    }
+    throw error;
   }
 }
 

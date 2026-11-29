@@ -17,34 +17,25 @@ export function acquisitionLock(socketPath) {
   return `${socketPath}.lock`;
 }
 
-function probeUnixSocket(socketPath) {
-  return new Promise((resolve) => {
-    const socket = net.createConnection(socketPath);
-    let settled = false;
-
-    function finish(result) {
-      if (settled) {
-        return;
-      }
-
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      resolve(result);
-    }
-
-    const timer = setTimeout(() => finish('alive'), STALE_SOCKET_PROBE_TIMEOUT_MS);
-
-    socket.on('connect', () => finish('alive'));
-    socket.on('error', (error) => {
-      if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') {
-        finish('stale');
-        return;
-      }
-
-      finish('error');
+async function probeUnixSocket(socketPath) {
+  const socket = net.createConnection(socketPath);
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(() => resolve('alive'), STALE_SOCKET_PROBE_TIMEOUT_MS);
+      socket.once('connect', () => resolve('alive'));
+      socket.once('error', (error) => {
+        if (error.code === 'ECONNREFUSED' || error.code === 'ENOENT') {
+          resolve('stale');
+        } else {
+          reject(new Error(`cannot probe socket: ${socketPath}: ${error.message}`, { cause: error }));
+        }
+      });
     });
-  });
+  } finally {
+    clearTimeout(timer);
+    socket.destroy();
+  }
 }
 
 function listen(server, pipePath) {
@@ -86,10 +77,6 @@ async function listenOrRecover(server, socketPath) {
   const result = await probeUnixSocket(socketPath);
   if (result === 'alive') {
     throw new PipeTakenError(socketPath);
-  }
-  if (result === 'error') {
-    // Not contention: the probe itself failed, so this must not read as another runner owning it.
-    throw new Error(`cannot probe socket: ${socketPath}`);
   }
   await unlink(socketPath).catch((error) => {
     if (error.code !== 'ENOENT') {

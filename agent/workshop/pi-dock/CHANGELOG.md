@@ -16,6 +16,13 @@ their version is cut, so a new entry may not have one yet.
 
 ### Fixed
 
+- **A runner that finds an existing manifest closes its socket before exiting.** If cleanup
+  fails, the losing runner exits with an error rather than logging `failed` for the existing
+  agent.
+- **Manifest write errors also report a temporary file that could not be removed.** The
+  message includes both the original error and the cleanup error.
+- **A failed Unix socket probe reports the operating system's error** along with the socket
+  path. A stale socket and a live owner are handled as before.
 - **`spawn` no longer loads extensions twice when no model is specified.** The CLI checks
   the default or fork's model without loading extensions, skills, prompt templates, themes or
   context files. Only the runner loads them.
