@@ -753,6 +753,9 @@ export default function (pi: ExtensionAPI) {
 			return stream;
 		}
 
+		// Remount the live widget immediately if an internal tool or plan survived the MCP pause.
+		updateLiveWidget(turn);
+
 		results.forEach((tr, idx) => {
 			const pending = turn.awaitingResults.get(tr.toolCallId);
 			if (!pending) return;
