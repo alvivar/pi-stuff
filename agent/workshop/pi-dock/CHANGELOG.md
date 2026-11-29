@@ -14,8 +14,16 @@ their version is cut, so a new entry may not have one yet.
 
 ## Unreleased
 
+### Breaking changes
+
+- **`wait` reports unreadable status replies and other probe errors as
+  `agent <name> wait request failed: <error>`** instead of saying the agent stopped or crashed.
+  An absent pipe and a timeout keep their distinct messages. This also applies to `send --wait`.
+
 ### Fixed
 
+- **Failed startup handshakes include the last status error or refused reply, if any.** An
+  absent pipe during startup does not overwrite this diagnostic.
 - **A runner that finds an existing manifest closes its socket before exiting.** If cleanup
   fails, the losing runner exits with an error rather than logging `failed` for the existing
   agent.

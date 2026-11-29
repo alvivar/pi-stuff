@@ -207,17 +207,6 @@ function describeTools(manifest) {
   return manifest.tools.length === 0 ? 'none' : JSON.stringify(manifest.tools);
 }
 
-async function tryStatus(manifest, timeoutMs) {
-  try {
-    const reply = await request(manifest.pipe, { cmd: 'status' }, timeoutMs);
-    if (reply.ok) {
-      return reply;
-    }
-  } catch {}
-
-  return null;
-}
-
 function launchRunner(name, options = {}) {
   const argv = [runner, '--name', name];
 
@@ -263,6 +252,7 @@ function launchRunner(name, options = {}) {
 // startup, so the wait ends there instead of at the timeout.
 async function handshake(name, child, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
+  let lastStatusError;
   while (Date.now() < deadline) {
     const manifest = await readManifest(name).catch((error) => {
       if (error.code === 'ENOENT') {
@@ -271,18 +261,26 @@ async function handshake(name, child, timeoutMs = 20000) {
       throw error;
     });
     if (manifest) {
-      const status = await tryStatus(manifest, 250);
-      if (status) {
-        return { manifest, status };
+      try {
+        const status = await request(manifest.pipe, { cmd: 'status' }, 250);
+        if (status.ok) {
+          return { manifest, status };
+        }
+        lastStatusError = JSON.stringify(status);
+      } catch (error) {
+        if (!pipeAbsent(error)) {
+          lastStatusError = error.message;
+        }
       }
     }
     if (child.exitCode > 0 || child.signalCode !== null) {
-      return null;
+      break;
     }
     await sleep(250);
   }
 
-  return null;
+  reportHandshakeFailure(name, lastStatusError);
+  process.exit(1);
 }
 
 function lastLogLine(name) {
@@ -295,8 +293,11 @@ function lastLogLine(name) {
   return lines.at(-1) ?? null;
 }
 
-function reportHandshakeFailure(name) {
+function reportHandshakeFailure(name, lastStatusError) {
   console.error(`handshake failed for ${name}`);
+  if (lastStatusError !== undefined) {
+    console.error(`status: ${lastStatusError}`);
+  }
   console.error(`manifest: ${manifestPath(name)} ${existsSync(manifestPath(name)) ? 'exists' : 'missing'}`);
   console.error(`log: ${logPath(name)} ${existsSync(logPath(name)) ? 'exists' : 'missing'}`);
   const line = lastLogLine(name);
@@ -498,10 +499,6 @@ async function spawnCommand(argv) {
     create: true,
   });
   const result = await handshake(name, child);
-  if (!result) {
-    reportHandshakeFailure(name);
-    process.exit(1);
-  }
   if (result.status.pid !== child.pid) {
     fail(`agent already exists: ${name}`);
   }
@@ -511,13 +508,7 @@ async function spawnCommand(argv) {
 
 async function wake(manifest) {
   const child = launchRunner(manifest.name);
-  const result = await handshake(manifest.name, child);
-  if (!result) {
-    reportHandshakeFailure(manifest.name);
-    process.exit(1);
-  }
-
-  return result;
+  return handshake(manifest.name, child);
 }
 
 // Names the command the user ran, not the request it sent.
@@ -630,16 +621,20 @@ async function waitForPrompt(manifest, id) {
 
   let outcome = readOutcome();
   while (outcome === undefined) {
-    const responds = await request(manifest.pipe, { cmd: 'status' }, PIPE_REQUEST_TIMEOUT_MS).then(() => true, (error) => {
+    try {
+      await request(manifest.pipe, { cmd: 'status' }, PIPE_REQUEST_TIMEOUT_MS);
+    } catch (error) {
       if (isTimeout(error)) {
         failNotResponding(name);
       }
-      return false;
-    });
-    if (responds) {
-      await sleep(500);
+      outcome = readOutcome();
+      if (outcome === undefined) {
+        fail(pipeAbsent(error) ? lost.error : `agent ${name} wait request failed: ${error.message}`);
+      }
+      break;
     }
-    outcome = readOutcome() ?? (responds ? undefined : lost);
+    await sleep(500);
+    outcome = readOutcome();
   }
 
   if (outcome.error) {

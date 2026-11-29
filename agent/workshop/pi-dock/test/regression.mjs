@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { appendFileSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -687,7 +687,7 @@ async function main() {
     const [leftover] = await tempFiles(dock);
     await fs.unlink(path.join(dock, leftover));
 
-    let cases = 105;
+    let cases = 109;
     if (process.platform === 'win32') {
       console.log('regression: SKIPPED 5 Unix socket acquisition cases (Windows uses named pipes)');
     } else {
@@ -1184,11 +1184,18 @@ async function main() {
     const closedName = `closed-${randomUUID()}`;
     await writeSetFixture(dock, closedName);
     const closedSockets = new Set();
+    const closedId = 'p000000000001';
+    let finishOnClose = false;
     let closedAccepted = 0;
     const closedServer = net.createServer((socket) => {
       closedAccepted += 1;
       closedSockets.add(socket);
-      socket.once('data', () => socket.destroy());
+      socket.once('data', () => {
+        if (finishOnClose) {
+          appendFileSync(logPath(closedName), `${JSON.stringify({ event: 'done', id: closedId })}\n`);
+        }
+        socket.destroy();
+      });
       socket.on('close', () => closedSockets.delete(socket));
     });
     closedServer.listen(pipePath(closedName));
@@ -1202,6 +1209,12 @@ async function main() {
       }
       await assert.rejects(fs.access(path.join(dock, `${closedName}.log`)), { code: 'ENOENT' }, 'mid-request close does not wake a runner');
       assert.deepEqual(await runOwnedNode(sandbox, path.join(root, 'bin', 'pi-dock.mjs'), ['stop', closedName]), { code: 1, signal: null, stdout: '', stderr: `agent ${closedName} stop request failed: pipe closed before reply\n` }, 'a stop closed before its reply is a failure, not already stopped');
+
+      await fs.writeFile(logPath(closedName), `${JSON.stringify({ event: 'text', id: closedId, text: 'finished' })}\n`);
+      const waitClosed = () => runOwnedNode(sandbox, cli, ['wait', closedName, closedId]);
+      assert.deepEqual(await waitClosed(), { code: 1, signal: null, stdout: '', stderr: `agent ${closedName} wait request failed: pipe closed before reply\n` });
+      finishOnClose = true;
+      assert.deepEqual(await waitClosed(), { code: 0, signal: null, stdout: 'finished\n', stderr: '' }, 'wait rereads the log after the status connection closes');
     });
 
     const own = (child, name) => {
@@ -1317,13 +1330,12 @@ async function main() {
     assert(await waitForStatus(pipePath(corrName)), 'correlation runner wakes');
     const crashId = await send(corrName, 'crash');
     await crashHold.arrived;
-    const crashWait = wait(corrName, crashId);
-    await pause(1000);
+    // Probe after exit: killing during a status request could close a connected pipe instead.
     crashing.kill();
     await waitForExit(crashing);
     const lost = exited(1, '', `agent ${corrName} stopped or crashed before prompt ${crashId} finished\n`);
-    assert.deepEqual(await crashWait, lost, 'a crash mid-wait is reported');
-    await assert.rejects(request(pipePath(corrName), { cmd: 'status' }), { code: 'ENOENT' }, 'wait does not wake a crashed agent');
+    assert.deepEqual(await wait(corrName, crashId), lost, 'an absent pipe with no outcome reports the interrupted prompt');
+    await assert.rejects(request(pipePath(corrName), { cmd: 'status' }), (error) => ['ENOENT', 'ECONNREFUSED'].includes(error.code), 'wait does not wake a crashed agent');
     const restarted = own(launchRunner(sandbox, ['--name', corrName]), corrName);
     assert(await waitForStatus(pipePath(corrName)), 'correlation runner restarts');
     assert.deepEqual(await wait(corrName, crashId), lost, 'a restart after the crash does not leave wait polling');
@@ -1891,6 +1903,39 @@ async function main() {
       assert.deepEqual((await logEvents(dock, singleName)).slice(since).map((event) => [event.event, event.pid]), [['spawned', pid]], 'the terminal reply woke one new runner');
     } finally {
       assert.equal((await runOwnedNode(sandbox, cli, ['stop', singleName])).stdout, `${singleName} stopped\n`);
+    }
+
+    // A terminal reply makes start wake a runner. Have that child exit 1 so the handshake
+    // ends promptly even though the fixture, not the child, owns the pipe.
+    const probeName = `probe-${randomUUID()}`;
+    await writeSetFixture(dock, probeName);
+    const failRunner = path.join(sandbox, 'fail-woken-runner.mjs');
+    await fs.writeFile(failRunner, `if (process.argv[1] === ${JSON.stringify(runner)}) process.exit(1);\n`);
+    const probeEnv = { ...sandboxEnv(sandbox), NODE_OPTIONS: `--import=${pathToFileURL(failRunner).href}` };
+    for (const reply of ['', '{"ok":false,"error":"fixture refusal"}']) {
+      let waking = false;
+      const server = net.createServer((socket) => socket.once('data', () => {
+        if (!waking) {
+          waking = true;
+          socket.end('{"ok":false,"error":"terminal"}\n');
+        } else {
+          server.close();
+          socket.end(reply ? `${reply}\n` : '');
+        }
+      }));
+      server.listen(pipePath(probeName));
+      await withOwnedServer(server, new Set(), async () => {
+        const started = Date.now();
+        const result = await runOwnedNode(sandbox, cli, ['start', probeName], sandbox, probeEnv);
+        assert(Date.now() - started < 10000, 'failed runner ends the handshake before its 20 s timeout');
+        assert.deepEqual(result, exited(1, '', [
+          `handshake failed for ${probeName}`,
+          `status: ${reply || 'pipe closed before reply'}`,
+          `manifest: ${manifestPath(probeName)} exists`,
+          `log: ${logPath(probeName)} missing`,
+          '',
+        ].join('\n')));
+      });
     }
 
     const busyName = `start-busy-${randomUUID()}`;

@@ -88,7 +88,9 @@ command.
     or `agent <name> stopped or crashed before prompt <id> finished` — the run was cut short,
     possibly after doing part of the work. Check the logs and its artifacts before sending it
     again (`send` wakes the agent).
-  - `agent <name> is not responding` — see Recovery.
+  - `agent <name> is not responding` — the status check timed out; see Recovery.
+  - `agent <name> wait request failed: <error>` — the status check failed and the log still
+    has no outcome. The prompt may still finish; use `wait` with the same id, not a new send.
   - `unknown prompt id: <id>` — check the name and the id.
 
 ## States and waking
@@ -105,7 +107,7 @@ command.
 - Agents are resident: a runner never exits because work finished, only on stop or a crash.
 - `start`, `send` and `compact` wake a stopped or failed agent with its memory intact. `start`
   prints `<name> <state> <provider/id>`; on an agent that is already on it just prints that.
-- In `start`, `send`, `compact` or `stop`, `agent <name> <command> request failed: <error>`
+- In `start`, `send`, `wait`, `compact` or `stop`, `agent <name> <command> request failed: <error>`
   means the request failed for a reason other than a timeout (e.g. the connection closed before
   a reply, or the reply was not JSON). The CLI does not retry. The error does not tell you
   whether the runner received the request or exited. Before repeating it, check `pi-dock ls`
@@ -215,8 +217,8 @@ diagnostic type message        at boot, a problem Pi reported while loading, e.g
   closed its pipe, `pi-dock ls` can show `stopped` or `failed`, and `pi-dock stop` can print
   `already stopped`/`already failed`, while that process is still shutting down.
 - `handshake failed for <name>`: a spawned or woken runner exited with an error, or did not
-  answer status within 20 s.
-  Read the printed manifest and log diagnostics and the `last log` line, if present;
+  answer status successfully within 20 s. If present, `status:` shows the last status error or
+  refusal, ignoring absent pipes. Read it alongside the manifest, log and `last log` lines;
   `pi-dock logs <name>` prints the whole log, even when the spawn created no agent. A
   `lock: <path> exists` line (Unix) means a runner is acquiring the socket, or one was killed
   while it did or could not remove it; the agent cannot start until it is removed. Remove that

@@ -168,7 +168,10 @@ stopped, and the exit code is 1. There is no `--all` and no pattern.
   and reports a run that already ended at once. `wait` has no timeout and never wakes the
   agent; Ctrl-C only stops waiting.
 - When the run fails, the prompt is dropped by a shutdown, or the agent stops or crashes,
-  `wait` exits 1 with the reason.
+  `wait` exits 1 with the reason. If a status check fails without timing out, `wait` rereads
+  the log first. With no outcome there, an absent pipe means the agent stopped or crashed;
+  other errors print `agent <name> wait request failed: <error>`. Wait again with the same id
+  to check the outcome without resending the prompt.
 - `pi-dock logs <name>` shows lifecycle and assistant-turn events (`queued`, `run`, `turn`,
   `text`, `done`, …); tool calls and the full conversation are in the session file. `--follow`
   keeps watching, and `--raw` prints the stored NDJSON. `cache_warmed` means Pi re-sent the
@@ -297,7 +300,7 @@ extension or Pi itself starts.
 
 ### Recovery
 
-- **`agent <name> <command> request failed: <error>`**: `start`, `send`, `compact` or `stop`
+- **`agent <name> <command> request failed: <error>`**: `start`, `send`, `wait`, `compact` or `stop`
   could not get a valid reply. The failure does not tell you whether the runner received the
   request or exited. Check the log before sending the same work again.
 - **`agent <name> is not responding`**: a request to the agent timed out. Find the latest
@@ -314,8 +317,10 @@ extension or Pi itself starts.
   `failed` and `pi-dock stop` can print `already stopped` or `already failed` while the
   process is still there.
 - **`handshake failed for <name>`**: a spawned or woken agent's runner exited with an error, or
-  the agent did not answer within 20 s. The printed diagnostics include the last log line, if
-  any; `pi-dock logs <name>` prints the whole log, even when the spawn created no agent.
+  the agent did not answer status successfully within 20 s. If a status check failed for a
+  reason other than an absent pipe, `status:` shows the last such error or refusal. Compare
+  it with the last log line, if any; `pi-dock logs <name>` prints the whole log, even when
+  the spawn created no agent.
 - **`lock: ~/.pi/dock/<name>.sock.lock exists`** (Unix, after a failed handshake): a runner
   holds this directory while it takes the agent's socket, and removes it once it listens. If
   it remains, a runner is acquiring the socket right now, or one was killed while it did or
