@@ -28,9 +28,9 @@ function manifest(id, revision = 0) {
   };
 }
 
-function sandboxEnv(sandbox) {
+function sandboxEnv(sandbox, baseEnv = process.env) {
   return {
-    ...process.env,
+    ...baseEnv,
     HOME: sandbox,
     USERPROFILE: sandbox,
     HOMEDRIVE: '',
@@ -120,9 +120,9 @@ async function worker(action, name, id) {
   }
 }
 
-function launchRunner(sandbox, args) {
+function launchRunner(sandbox, args, env = sandboxEnv(sandbox)) {
   return spawn(process.execPath, [runner, ...args], {
-    env: sandboxEnv(sandbox),
+    env,
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -670,7 +670,7 @@ async function main() {
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(dock, `${rewriteName}.json`), 'utf8')), manifest('after', 20));
     assert.deepEqual(await tempFiles(dock), [], 'rewrite leaves no temp files');
 
-    let cases = 100;
+    let cases = 102;
     if (process.platform === 'win32') {
       console.log('regression: SKIPPED 5 Unix socket acquisition cases (Windows uses named pipes)');
     } else {
@@ -1499,7 +1499,7 @@ async function main() {
     await stop(warmName, warm);
     secondWarm.release();
 
-    // Without --model, the project extension loads first in the CLI preflight, then in the runner.
+    // Even without --model, only the runner loads the project extension, without the terminal token.
     const resumeName = `resume-${randomUUID()}`;
     const resumeCwd = path.join(sandbox, 'resume-cwd');
     const resumeRecord = path.join(resumeCwd, 'env.log');
@@ -1515,11 +1515,13 @@ async function main() {
     ].join('\n'));
     const resumeEnv = { ...sandboxEnv(sandbox), OSC7577_TOKEN: 'fixture-token', PI_DOCK_TEST_MARKER: 'unchanged' };
     const spawned = await runOwnedNode(sandbox, cli, ['spawn', '--name', resumeName], resumeCwd, resumeEnv);
-    assert.deepEqual(spawned, exited(0, `${resumeName} idle regress/alpha-2\n`, ''));
     try {
-      assert.equal(await fs.readFile(resumeRecord, 'utf8'), 'pi-dock.mjs true unchanged\nrunner.mjs true unchanged\n');
+      assert.deepEqual(spawned, exited(0, `${resumeName} idle regress/alpha-2\n`, ''));
+      assert.equal(await fs.readFile(resumeRecord, 'utf8'), 'runner.mjs true unchanged\n');
     } finally {
-      assert.deepEqual(await runOwnedNode(sandbox, cli, ['stop', resumeName]), exited(0, `${resumeName} stopped\n`, ''));
+      if (spawned.code === 0) {
+        assert.deepEqual(await runOwnedNode(sandbox, cli, ['stop', resumeName]), exited(0, `${resumeName} stopped\n`, ''));
+      }
     }
 
     // Flags no extension defines are what the SDK reports as a diagnostic: logged, not fatal.
@@ -2235,6 +2237,19 @@ async function main() {
     const beforeBadSet = await fs.readFile(manifestPath(badModelsName));
     assert.deepEqual(await catalogCli('set', badModelsName, '--model', lostModel), exited(1, '', `${notFound}; no agent was changed${context}`));
     assert.deepEqual(await fs.readFile(manifestPath(badModelsName)), beforeBadSet);
+
+    // No inherited provider credentials and no valid custom models: neither path may publish an agent.
+    const noAuthEnv = sandboxEnv(sandbox, { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: sandbox, TMP: sandbox });
+    const noModel = 'no model with usable credentials available';
+    const missingDefault = await runOwnedNode(sandbox, cli, ['spawn', '--name', badSpawnName], runnerCwd, noAuthEnv);
+    assert.deepEqual(missingDefault, exited(1, '', `preflight failed: ${noModel}; no agent was created${context}`));
+    await assert.rejects(fs.access(manifestPath(badSpawnName)), { code: 'ENOENT' });
+
+    const noModelName = `no-model-${randomUUID()}`;
+    const noModelRunner = own(launchRunner(sandbox, ['--name', noModelName, '--cwd', runnerCwd, '--create'], noAuthEnv), noModelName);
+    assert.deepEqual(await waitForExit(noModelRunner), { code: 1, signal: null });
+    assert.deepEqual(withoutTimes(await logEvents(dock, noModelName)).at(-1), { event: 'failed', reason: noModel });
+    await assert.rejects(fs.access(manifestPath(noModelName)), { code: 'ENOENT' });
 
     console.log(`regression: ${cases} cases passed`);
   } catch (error) {

@@ -438,12 +438,11 @@ try {
   }
 
   if (createMode) {
-    const resolvedModel = model ?? session.model;
-    if (!resolvedModel) {
-      session.dispose();
-      session = undefined;
+    // With no available default, the SDK session has a placeholder, not a model to persist.
+    if (!model && services.modelRuntime.getAvailableSnapshot().length === 0) {
       throw new Error('no model with usable credentials available');
     }
+    const resolvedModel = model ?? session.model;
     const manifest = {
       name,
       sessionFile: session.sessionFile,

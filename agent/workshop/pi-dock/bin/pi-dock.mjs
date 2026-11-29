@@ -9,7 +9,7 @@ import { listManifests, readManifest, readSystemPrompt, rewriteManifest } from '
 import { logPath, manifestPath, pipePath, validateAgentName } from '../src/paths.mjs';
 import { acquisitionLock, PIPE_REQUEST_TIMEOUT_MS, request } from '../src/pipe.mjs';
 
-// Keep the terminal's resume token out of extensions loaded during preflight and out of runners.
+// The terminal's program resume token must not pass to runners or other child processes.
 delete process.env.OSC7577_TOKEN;
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -349,9 +349,12 @@ async function matchingModels(modelRuntime, filter) {
 async function preflightSpawn(cwd, modelSpec, forkFile) {
   const {
     createAgentSession,
+    DefaultResourceLoader,
+    getAgentDir,
     ModelRuntime,
     parseSessionEntries,
     SessionManager,
+    SettingsManager,
   } = await import('@earendil-works/pi-coding-agent');
   const modelRuntime = await ModelRuntime.create();
 
@@ -370,24 +373,26 @@ async function preflightSpawn(cwd, modelSpec, forkFile) {
     return;
   }
 
-  let session;
+  // A fork's entries, held in memory, so Pi can select its model before falling back to a default.
+  const entries = forkFile === undefined ? undefined : parseSessionEntries(await readFile(forkFile, 'utf8'));
+  if (modelRuntime.getAvailableSnapshot().length === 0) {
+    throw modelError(modelRuntime, 'no model with usable credentials available');
+  }
+
+  const agentDir = getAgentDir();
+  const settingsManager = SettingsManager.create(cwd, agentDir);
+  // Supply an empty loader without calling reload(): only the runner loads project resources.
+  const { session } = await createAgentSession({
+    cwd,
+    settingsManager,
+    resourceLoader: new DefaultResourceLoader({ cwd, agentDir, settingsManager }),
+    sessionManager: SessionManager.inMemory(cwd, undefined, entries),
+    modelRuntime,
+  });
   try {
-    // A fork's entries, held in memory, so the SDK picks the model the runner will start with:
-    // the source's, if its provider has credentials, else the default.
-    const entries = forkFile === undefined ? undefined : parseSessionEntries(await readFile(forkFile, 'utf8'));
-    ({ session } = await createAgentSession({
-      cwd,
-      sessionManager: SessionManager.inMemory(cwd, undefined, entries),
-      modelRuntime,
-    }));
-
-    if (!session.model) {
-      throw modelError(modelRuntime, 'no model with usable credentials available');
-    }
-
     await verifyModelAuth(modelRuntime, session.model);
   } finally {
-    session?.dispose();
+    session.dispose();
   }
 }
 

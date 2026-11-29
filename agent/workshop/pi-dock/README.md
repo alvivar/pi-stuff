@@ -182,8 +182,8 @@ Long prompts are easier with `--file prompt.md`. Prompts run one at a time, in o
 - `--model provider/id` takes a ref from `pi-dock models`. Without it, Pi's default model is
   used, or with `--fork` the source's model if it has credentials. An unknown model (the error
   suggests matches) or one without credentials fails before an agent or a copy is created.
-  `models` and the explicit `--model` checks in `spawn` and `set` do not see providers
-  registered only by extensions.
+  `models` and the model checks in `spawn` and `set` do not see providers registered only by
+  extensions.
   `ls` and `show` print this stored model, which every wake reapplies. `spawn` and `start` print
   the model in use, including any change an extension has already made.
 - `--thinking off|minimal|low|medium|high|xhigh|max` is applied on every wake. Without it, Pi

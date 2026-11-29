@@ -12,6 +12,18 @@ their version is cut, so a new entry may not have one yet.
 
 ---
 
+## Unreleased
+
+### Fixed
+
+- **`spawn` no longer loads extensions twice when no model is specified.** The CLI checks
+  the default or fork's model without loading extensions, skills, prompt templates, themes or
+  context files. Only the runner loads them.
+- **An agent without an available default model fails before publishing a manifest.** With no
+  `--model` and no usable credentials, `spawn` reports `no model with usable credentials
+  available` instead of naming the SDK placeholder `unknown/unknown`. The runner no longer
+  stores that placeholder if it reaches the same condition at startup.
+
 ## 0.8.0 — 2026-11-29
 
 ### Breaking changes
