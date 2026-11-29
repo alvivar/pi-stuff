@@ -532,7 +532,7 @@ export default function (pi: ExtensionAPI) {
 		if (method !== "session/update") return;
 		const sessionId = params?.sessionId;
 		const u = params?.update ?? {};
-		// Only update tracked sessions so throwaway sessions (e.g. refreshModels) never pollute cache.
+		// Only update tracked sessions so untracked or already-closed sessions never pollute cache.
 		if (u.sessionUpdate === "config_option_update" && typeof sessionId === "string" && sessionConfigs.has(sessionId)) {
 			updateSessionConfig(sessionId, u.configOptions);
 		}
