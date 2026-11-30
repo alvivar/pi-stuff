@@ -186,9 +186,8 @@ Long prompts are easier with `--file prompt.md`. Prompts run one at a time, in o
   used, or with `--fork` the source's model if it has credentials. An unknown model (the error
   suggests matches) or one without credentials fails before an agent or a copy is created.
   `models` and the model checks in `spawn` and `set` do not see providers registered only by
-  extensions.
-  `ls` and `show` print this stored model, which every wake reapplies. `spawn` and `start` print
-  the model in use, including any change an extension has already made.
+  extensions. `ls` and `show` print this stored model, which every wake reapplies. `spawn` and
+  `start` print the model in use, including any change an extension has already made.
 - `--thinking off|minimal|low|medium|high|xhigh|max` is applied on every wake. Without it, Pi
   restores the session's saved level or uses its configured default; levels the model does not
   support are clamped by Pi.
@@ -291,12 +290,11 @@ turns appear in the agent's log, and they fall under the "no limits" warning abo
 ### Compaction
 
 `pi-dock compact <name> [--] [instructions...]` compacts the agent's session and prints
-`<name> compacted`. The agent must be idle (no run, no queued prompts); a stopped agent is woken
-first and stays on. It waits without a timeout for the result; when compaction fails it exits 1
-with `agent <name> compaction failed: <reason>` (e.g. `Nothing to compact (session too
-small)`). The log records the outcome
-of every compaction (`compacted`, `compact_failed` or `compact_cancelled`), including those an
-extension or Pi itself starts.
+`<name> compacted`. The agent must be idle (no run, no queued prompts); a stopped or failed agent
+is woken first and stays on. It waits without a timeout for the result; when compaction fails it
+exits 1 with `agent <name> compaction failed: <reason>` (e.g. `Nothing to compact (session too
+small)`). The log records the outcome of every compaction (`compacted`, `compact_failed` or
+`compact_cancelled`), including those an extension or Pi itself starts.
 
 ### Recovery
 
@@ -360,10 +358,16 @@ import { appendFileSync, readFileSync } from 'node:fs';
 
 const [deadlineText, rosterFile] = process.argv.slice(2);
 const deadline = Date.parse(deadlineText);
-const roster = readFileSync(rosterFile, 'utf8').split(/\s+/).filter(Boolean);
-const badName = roster.find((name) => !/^[a-z0-9._-]+$/.test(name));
-if (Number.isNaN(deadline) || roster.length === 0 || badName !== undefined) {
+if (Number.isNaN(deadline) || !rosterFile) {
   throw new Error('usage: node watchdog.mjs <ISO deadline> <roster file of agent names>');
+}
+const roster = readFileSync(rosterFile, 'utf8').split(/\s+/).filter(Boolean);
+if (roster.length === 0) {
+  throw new Error(`empty roster: ${rosterFile}`);
+}
+const badName = roster.find((name) => !/^[a-z0-9._-]+$/.test(name));
+if (badName !== undefined) {
+  throw new Error(`invalid agent name: ${badName}`);
 }
 const record = (text) => appendFileSync('watchdog.log', `${new Date().toISOString()} ${text}\n`);
 record(`armed until ${new Date(deadline).toISOString()} for ${roster.join(' ')}`);
@@ -387,7 +391,7 @@ Start it as its own process before launching the team, so it does not depend on 
 orchestrator:
 
 ```bash
-nohup node watchdog.mjs 2026-10-02T18:00:00Z roster.txt >/dev/null 2>&1 &
+nohup node watchdog.mjs 2026-10-02T18:00:00Z roster.txt >/dev/null 2>>watchdog.log &
 ```
 
 In PowerShell:
@@ -395,6 +399,10 @@ In PowerShell:
 ```powershell
 Start-Process node -WindowStyle Hidden -ArgumentList watchdog.mjs, 2026-10-02T18:00:00Z, roster.txt
 ```
+
+Because startup errors are hidden in the background (especially under `-WindowStyle Hidden`),
+check that `watchdog.log` ends with a new `armed until …` line matching this run's roster and
+future deadline before spawning the team.
 
 The watchdog never kills a process: PIDs are reused, so a failed stop is for a person to resolve
 with [Recovery](#recovery), using `watchdog.log`. Know its limits:
@@ -458,9 +466,15 @@ if ($? -and $LASTEXITCODE -eq 0) {
 }
 ```
 
+Both stop commands assume `roster.txt` has one agent name per line with no blank lines and that
+every listed agent exists: `pi-dock stop` validates the entire list before stopping anything, so
+if any name is unknown, none are stopped.
+
 The `external` count is only a sign of activity: it counts extension messages (for pi-link,
-`external type=link`) that entered the lead's context, not messages the lead acted on. The
-whole log is read on every poll, which costs memory for a very long-lived lead.
+`external type=link`) that entered the lead's context, not messages the lead acted on.
+`observe.mjs` does not check whether `lead` stopped or failed before emitting the marker, so it
+keeps polling until interrupted or the marker appears. The whole log is read on every poll,
+which costs memory for a very long-lived lead.
 
 ## For AI agents
 

@@ -44,8 +44,10 @@ command.
    [--system-prompt <file>] [--tools <a,b> | --no-tools] [--x key[=value]]...`
    — create the agent in the current directory. It takes no prompt and prints
    `<name> <state> <provider/id>`.
-   - Without `--model` or `--fork`, Pi's default model is used. An unknown model (the error suggests
-     matches) or one without credentials fails preflight, and nothing is created.
+   - Without `--model` or `--fork`, Pi's default model is used. An unknown model (the error
+     suggests matches) or one without credentials fails preflight, and nothing is created.
+     `models` and the model checks in `spawn` and `set` do not see providers registered only by
+     extensions.
    - `--fork <path|id>` starts from a copy of that session, as `pi --fork`: a path (it has `/`
      or `\`, or ends in `.jsonl`) or an exact session id. Take another agent's session file
      from `show`; your own is `$PI_SESSION_FILE`. Without `--model`, the source's model is used
@@ -123,7 +125,9 @@ command.
 
 - `pi-dock set <name> (--model <provider/id> | --thinking <level> | --system-prompt <file> |
   --tools <a,b> | --no-tools | --x key[=value])...` takes at least one option and works only on
-  a stopped or failed agent (`agent <name> is running — stop it first` otherwise). The model is
+  a stopped or failed agent (it fails with `agent <name> is running — stop it first` if the
+  runner still answers, `agent <name> is not responding` on timeout, or
+  `agent <name> liveness check failed: <error>` on another probe error). The model is
   preflighted like spawn's. Each option replaces its stored value, and `--x` replaces the entire
   flag list; an option left out keeps it. There is no option to unset thinking, system prompt or
   tools, or to clear the whole flag list. The next wake applies the change; name, session, cwd
@@ -184,7 +188,7 @@ external id? type              a custom extension message of this type entered t
 cache_warmed id?               Pi re-sent the last request to keep its prompt cache warm, a
                                billable request; a cancelled, failed or outdated refresh logs
                                nothing, so this is not a full record of spending
-extension_error extension on reason
+extension_error id? extension on reason
                                an extension handler for event `on` threw, or (on load) the
                                extension failed to load and the agent runs without it
 diagnostic type message        at boot, a problem Pi reported while loading, e.g. an unknown
@@ -205,7 +209,7 @@ diagnostic type message        at boot, a problem Pi reported while loading, e.g
 
 ## Recovery
 
-- `agent <name> is not responding`: find the latest `{event:"spawned",pid}` in
+- `agent <name> is not responding`: find the latest `spawned pid=<pid>` line in
   `pi-dock logs <name>`, check that PID's command line contains `runner.mjs --name <name>`
   (PIDs are reused), terminate it externally, then run `pi-dock start <name>`. Do not retry in
   a loop.
@@ -242,5 +246,5 @@ diagnostic type message        at boot, a problem Pi reported while loading, e.g
   `already stopped` or `already failed` (after a `did not exit` timeout, only once its runner
   process has exited; see Recovery). Without its manifest, a runner still on can no longer be
   stopped by name. Remove the manifest and the log (a new agent of that name would append to
-  the old log), and the session file if wanted. See
-  [Deleting an agent](../../README.md#deleting-an-agent).
+  the old log), `~/.pi/dock/<name>.sock` on Unix if present, and the session file if wanted.
+  See [Deleting an agent](../../README.md#deleting-an-agent).
