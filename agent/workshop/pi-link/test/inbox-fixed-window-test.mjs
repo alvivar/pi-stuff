@@ -454,7 +454,7 @@ const lineFor = (to, id, outcome) => `link_compact "${to}" [${id}]: ${outcome}`;
     JSON.stringify({ result, frame }));
   check("6a: the result reports a sent request, not an accepted one",
     result.content[0].text ===
-      `Compact request sent to "peer" [${id}]; the result will arrive as a link notification.` &&
+      `Compact request sent to "peer" [${id}]; the result will arrive as a link notification` &&
       result.details.to === "peer" && result.details.error === undefined,
     JSON.stringify(result));
 

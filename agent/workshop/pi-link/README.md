@@ -217,7 +217,7 @@ Ask researcher to compact its context, preserving pending decisions, and tell me
 The tool first reports that the request was sent. **Sent does not mean accepted or finished.** A separate notification reports the outcome later. In this successful example, `<id>` stands for the request ID; the same ID connects the two messages:
 
 ```text
-Compact request sent to "researcher" [<id>]; the result will arrive as a link notification.
+Compact request sent to "researcher" [<id>]; the result will arrive as a link notification
 ```
 
 Later, on success:

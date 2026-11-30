@@ -1863,7 +1863,7 @@ export default function (pi: ExtensionAPI) {
         );
       }
       return textResult(
-        `Compact request sent to "${params.to}" [${requestId}]; the result will arrive as a link notification.`,
+        `Compact request sent to "${params.to}" [${requestId}]; the result will arrive as a link notification`,
         { to: params.to, id: requestId },
       );
     },
