@@ -1016,7 +1016,7 @@ export default function (pi: ExtensionAPI) {
         break;
 
       case "error":
-        notify(`Link: ${msg.message}`, "error");
+        notify(msg.message, "error");
         break;
     }
   }
@@ -1333,8 +1333,15 @@ export default function (pi: ExtensionAPI) {
       // the server's error event, which populated the optional listenError field.
       if (!connectionFailureReported && attempt.listenError) {
         connectionFailureReported = true;
+        const code = (attempt.listenError as NodeJS.ErrnoException).code;
+        const reason =
+          code === "EADDRINUSE"
+            ? "port is in use"
+            : code === "EACCES"
+              ? "permission denied"
+              : attempt.listenError.message;
         notify(
-          `Could neither join nor host the link on :${DEFAULT_PORT}. Retrying. Listen error: ${attempt.listenError.message}`,
+          `Could not join or host the link on :${DEFAULT_PORT} (${reason}); retrying...`,
           "warning",
         );
       }
@@ -1998,7 +2005,7 @@ export default function (pi: ExtensionAPI) {
           newName = sessionName;
         } else {
           _ctx.ui.notify(
-            `Current name: "${terminalName}". No session name set. Usage: /link-name <name>`,
+            `No session name set (current name: "${terminalName}"); use /link-name <name>`,
             "info",
           );
           return;
@@ -2060,10 +2067,7 @@ export default function (pi: ExtensionAPI) {
         savePreference();
         pendingClientRename = true;
         ws?.close();
-        _ctx.ui.notify(
-          `Reconnecting, requesting "${newName}" (hub may assign a different name if taken)...`,
-          "info",
-        );
+        _ctx.ui.notify(`Reconnecting; requesting "${newName}"...`, "info");
       } else {
         savePreference();
         terminalName = newName;

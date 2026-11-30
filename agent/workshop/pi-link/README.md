@@ -115,7 +115,7 @@ Already inside a session? Name it from the prompt instead — `/link-connect` if
 
 ```
 > /link-name researcher
-✓ Reconnecting, requesting "researcher" (hub may assign a different name if taken)...
+✓ Reconnecting; requesting "researcher"...
 ```
 
 A client reconnects under its new name, so give it a moment before checking `/link`. Either way the name is saved with the session and comes back on resume.

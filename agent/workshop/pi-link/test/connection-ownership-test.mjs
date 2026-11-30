@@ -199,6 +199,7 @@ function boot({ link = false } = {}) {
   const tools = new Map();
   const notes = [];
   const warnings = [];
+  const errors = [];
   const entries = [];
   const delivered = [];
   let statusLine = "";
@@ -227,6 +228,7 @@ function boot({ link = false } = {}) {
       notify: (message, level) => {
         notes.push(message);
         if (level === "warning") warnings.push(message);
+        if (level === "error") errors.push(message);
       },
       setStatus: (_key, text) => { statusLine = text; },
       addAutocompleteProvider(factory) { autocomplete = factory; },
@@ -245,6 +247,7 @@ function boot({ link = false } = {}) {
   const t = {
     notes,
     warnings,
+    errors,
     entries,
     delivered,
     status: () => statusLine,
@@ -330,7 +333,7 @@ const noteCount = (t, needle) => t.notes.filter((n) => n.includes(needle)).lengt
 async function readName(t) {
   const before = t.notes.length;
   await t.cmd("link-name");
-  return t.notes.slice(before).join(" ").match(/Current name: "([^"]+)"/)?.[1];
+  return t.notes.slice(before).join(" ").match(/current name: "([^"]+)"/i)?.[1];
 }
 
 // ── 1. Single-flight initialization ─────────────────────────────────────────
@@ -1411,7 +1414,7 @@ async function bootClientNamed(name, terminals, extra = {}) {
 // ── 16. One establishment warning per outage ───────────────────────────────
 
 const establishmentWarnings = (t) =>
-  t.warnings.filter((message) => message.startsWith("Could neither join nor host"));
+  t.warnings.filter((message) => message.startsWith("Could not join or host"));
 
 {
   const t = await boot({ link: true }).start();
@@ -1419,13 +1422,15 @@ const establishmentWarnings = (t) =>
   const first = t.cmd("link-connect"); // observe the same startup attempt
   failDial(t.sockets()[0]);
   await until(() => t.servers().length === 1, "the first bind");
-  const error = new Error("listen EACCES: permission denied 127.0.0.1:9900");
+  const error = Object.assign(new Error("listen EACCES: permission denied 127.0.0.1:9900"), {
+    code: "EACCES",
+  });
   failBind(t.servers()[0], error);
   await first;
   const warnings = establishmentWarnings(t);
-  check("16a: a double failure warns once with the port, listen error and retry",
-    t.notes.length === 1 && warnings.length === 1 && warnings[0].includes(":9900") &&
-      warnings[0].includes(error.message) && /retry/i.test(warnings[0]),
+  check("16a: a double failure warns once with the port, EACCES reason and retry",
+    t.notes.length === 1 && warnings.length === 1 &&
+      warnings[0] === "Could not join or host the link on :9900 (permission denied); retrying...",
     JSON.stringify(t.notes));
 
   await until(() => t.sockets().length === 2, "the automatic retry", RECONNECT_CEILING_MS);
@@ -1456,11 +1461,14 @@ const establishmentWarnings = (t) =>
   await until(() => t.sockets().length === 4, "the new outage's dial", RECONNECT_CEILING_MS);
   failDial(t.sockets()[3]);
   await until(() => t.servers().length === 3, "the new outage's bind");
-  const nextError = new Error("listen EADDRINUSE: address already in use 127.0.0.1:9900");
+  const nextError = Object.assign(new Error("listen EADDRINUSE: address already in use 127.0.0.1:9900"), {
+    code: "EADDRINUSE",
+  });
   failBind(t.servers()[2], nextError);
   await tick();
-  check("16a: establishment resets the warning for a new outage",
-    establishmentWarnings(t).length === 2 && establishmentWarnings(t)[1].includes(nextError.message),
+  check("16a: establishment resets the warning for a new outage (EADDRINUSE wording)",
+    establishmentWarnings(t).length === 2 &&
+      establishmentWarnings(t)[1] === "Could not join or host the link on :9900 (port is in use); retrying...",
     JSON.stringify(t.notes));
   await t.emit("session_shutdown", { reason: "quit" });
 }
@@ -1509,11 +1517,13 @@ const establishmentWarnings = (t) =>
     await tick();
     check(`16c: ${timing}: the superseded listener stays silent`,
       establishmentWarnings(t).length === 0, JSON.stringify(t.notes));
-    const error = new Error("listen EACCES: successor cannot bind");
+    const error = new Error("listen EINVAL: successor cannot bind");
     failBind(t.servers()[1], error);
     await next;
-    check(`16c: ${timing}: only the current attempt warns with its own error`,
-      establishmentWarnings(t).length === 1 && establishmentWarnings(t)[0].includes(error.message),
+    check(`16c: ${timing}: only the current attempt warns with its own fallback error`,
+      establishmentWarnings(t).length === 1 &&
+        establishmentWarnings(t)[0] ===
+          `Could not join or host the link on :9900 (${error.message}); retrying...`,
       JSON.stringify(t.notes));
     await t.emit("session_shutdown", { reason: "quit" });
   }
@@ -1656,6 +1666,45 @@ for (const state of ["open", "departed", "renamed", "closing"]) {
     JSON.stringify({ answers, replacement: replacement?.sent }));
   check(`18: ${state}: the compact target receives no error for its answer`,
     responder.sent.length === responderBefore, JSON.stringify(responder.sent.slice(responderBefore)));
+  await t.emit("session_shutdown", { reason: "quit" });
+}
+
+// ── 19. Consistent notification wording ────────────────────────────────────
+
+{
+  const t = await boot({ link: true }).start();
+  await until(() => t.sockets().length === 1, "the client dial");
+  const clientSocket = t.sockets()[0];
+  clientSocket.emit("open");
+  clientSocket.emit("message", Buffer.from(JSON.stringify({
+    type: "welcome", name: "worker", terminals: ["hub", "worker"],
+  })));
+  await tick();
+
+  clientSocket.emit("message", Buffer.from(JSON.stringify({
+    type: "error", message: 'Terminal "ghost" not found',
+  })));
+  check("19: hub error toast drops the redundant Link: prefix",
+    t.errors.length === 1 && t.errors[0] === 'Terminal "ghost" not found',
+    JSON.stringify(t.errors));
+
+  const beforeEmpty = t.notes.length;
+  await t.cmd("link-name");
+  check("19: /link-name with no argument or session name uses the concise format",
+    t.notes.slice(beforeEmpty).includes(
+      'No session name set (current name: "worker"); use /link-name <name>',
+    ),
+    JSON.stringify(t.notes.slice(beforeEmpty)));
+
+  const beforeRename = t.notes.length;
+  await t.cmd("link-name", "researcher");
+  check("19: client /link-name reconnect toast stays concise and keeps requesting wording",
+    t.notes.slice(beforeRename).includes('Reconnecting; requesting "researcher"...'),
+    JSON.stringify(t.notes.slice(beforeRename)));
+  check("19: local identity still waits for the hub's authoritative welcome",
+    (await readName(t)) === "worker",
+    JSON.stringify(t.notes));
+
   await t.emit("session_shutdown", { reason: "quit" });
 }
 
