@@ -220,6 +220,53 @@ function mapStopReason(reason?: string): "stop" | "length" | "aborted" {
 	}
 }
 
+function toNonNegInt(value: unknown): number {
+	const n = Number(value ?? 0);
+	return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+/**
+ * Map agy's session/prompt usage into Pi's single-request Usage shape.
+ * Because agy runs internal tool loops inside one prompt, res.usage can be cumulative across
+ * rounds; scaling prompt buckets down to usage_update.used keeps Pi's silent-overflow check
+ * (input + cacheRead > contextWindow) and cache-miss stats aligned with real window occupancy.
+ */
+export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): AssistantMessage["usage"] {
+	const u = rawUsage ?? {};
+	const rawInput = toNonNegInt(u.inputTokens);
+	const output = toNonNegInt(u.outputTokens) + toNonNegInt(u.thoughtTokens);
+	const rawCacheRead = toNonNegInt(u.cachedReadTokens);
+	const rawCacheWrite = toNonNegInt(u.cachedWriteTokens);
+	const used = toNonNegInt(contextUsed);
+
+	let input = rawInput;
+	let cacheRead = rawCacheRead;
+	let cacheWrite = rawCacheWrite;
+	const rawPrompt = rawInput + rawCacheRead + rawCacheWrite;
+	if (used > 0 && rawPrompt > used) {
+		const scale = used / rawPrompt;
+		input = Math.floor(rawInput * scale);
+		cacheRead = Math.floor(rawCacheRead * scale);
+		cacheWrite = Math.floor(rawCacheWrite * scale);
+		const rem = used - (input + cacheRead + cacheWrite);
+		if (rem > 0) {
+			if (rawCacheRead >= rawInput && rawCacheRead >= rawCacheWrite) cacheRead += rem;
+			else if (rawInput >= rawCacheWrite) input += rem;
+			else cacheWrite += rem;
+		}
+	}
+
+	const totalTokens = used > 0 ? used : toNonNegInt(u.totalTokens) || rawPrompt + output;
+	return {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
 function createEmptyAssistantMessage(model: Model<Api>): AssistantMessage {
 	return {
 		role: "assistant",
@@ -897,26 +944,7 @@ export default function (pi: ExtensionAPI) {
 
 				closeOpenBlock(turn);
 
-				const u = res?.usage ?? {};
-				const inputTokens = Number(u.inputTokens ?? 0);
-				const outputTokens = Number(u.outputTokens ?? 0) + Number(u.thoughtTokens ?? 0);
-				const cacheRead = Number(u.cachedReadTokens ?? 0);
-				const cacheWrite = Number(u.cachedWriteTokens ?? 0);
-				// Pi's context meter reads usage.totalTokens; usage_update.used is agy's real window occupancy
-				// (res.usage.inputTokens can be cumulative across internal tool rounds).
-				const totalTokens =
-					typeof turn.contextUsed === "number" && turn.contextUsed > 0
-						? turn.contextUsed
-						: Number(u.totalTokens ?? inputTokens + outputTokens + cacheRead + cacheWrite);
-
-				finalOutput.usage = {
-					input: inputTokens,
-					output: outputTokens,
-					cacheRead,
-					cacheWrite,
-					totalTokens,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				};
+				finalOutput.usage = normalizeAgyUsage(res?.usage, turn.contextUsed);
 
 				const aborted = turn.signal?.aborted ?? false;
 				const stopReason = aborted ? "aborted" : mapStopReason(res?.stopReason);
