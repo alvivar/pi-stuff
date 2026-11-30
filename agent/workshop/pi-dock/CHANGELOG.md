@@ -12,34 +12,6 @@ their version is cut, so a new entry may not have one yet.
 
 ---
 
-## 0.9.0 — 2026-11-29
-
-### Breaking changes
-
-- **`wait` reports unreadable status replies and other probe errors as
-  `agent <name> wait request failed: <error>`** instead of saying the agent stopped or crashed.
-  An absent pipe and a timeout keep their distinct messages. This also applies to
-  `send --wait`. (`860d2ec`)
-
-### Fixed
-
-- **Failed startup handshakes include the last status error or refused reply, if any.** An
-  absent pipe during startup does not overwrite this diagnostic. (`860d2ec`)
-- **A runner that finds an existing manifest closes its socket before exiting.** If cleanup
-  fails, the losing runner exits with an error rather than logging `failed` for the existing
-  agent. (`a864869`)
-- **Manifest write errors also report a temporary file that could not be removed.** The
-  message includes both the original error and the cleanup error. (`a864869`)
-- **A failed Unix socket probe reports the operating system's error** along with the socket
-  path. A stale socket and a live owner are handled as before. (`a864869`)
-- **`spawn` no longer loads extensions twice when no model is specified.** The CLI checks
-  the default or fork's model without loading extensions, skills, prompt templates, themes or
-  context files. Only the runner loads them. (`5ce2f8e`)
-- **An agent without an available default model fails before publishing a manifest.** With no
-  `--model` and no usable credentials, `spawn` reports `no model with usable credentials
-  available` instead of naming the SDK placeholder `unknown/unknown`. The runner no longer
-  stores that placeholder if it reaches the same condition at startup. (`5ce2f8e`)
-
 ## 0.8.0 — 2026-11-29
 
 ### Breaking changes
@@ -77,13 +49,34 @@ their version is cut, so a new entry may not have one yet.
   temporary file fails, the tool keeps the truncated output and reports why. Gemini 4
   Hydrogen and Neon now accept `xhigh` thinking on `google` and `google-vertex`. (`c170c9f`)
 
+- **`wait` reports unreadable status replies and other probe errors as
+  `agent <name> wait request failed: <error>`** instead of saying the agent stopped or crashed.
+  An absent pipe and a timeout keep their distinct messages. This also applies to
+  `send --wait`. (`860d2ec`)
+
 ### Fixed
 
+- **Failed startup handshakes include the last status error or refused reply, if any.** An
+  absent pipe during startup does not overwrite this diagnostic. (`860d2ec`)
+- **A runner that finds an existing manifest closes its socket before exiting.** If cleanup
+  fails, the losing runner exits with an error rather than logging `failed` for the existing
+  agent. (`a864869`)
+- **Manifest write errors also report a temporary file that could not be removed.** The
+  message includes both the original error and the cleanup error. (`a864869`)
+- **A failed Unix socket probe reports the operating system's error** along with the socket
+  path. A stale socket and a live owner are handled as before. (`a864869`)
+- **`spawn` no longer loads extensions twice when no model is specified.** The CLI checks
+  the default or fork's model without loading extensions, skills, prompt templates, themes or
+  context files. Only the runner loads them. (`5ce2f8e`)
+- **An agent without an available default model fails before publishing a manifest.** With no
+  `--model` and no usable credentials, `spawn` reports `no model with usable credentials
+  available` instead of naming the SDK placeholder `unknown/unknown`. The runner no longer
+  stores that placeholder if it reaches the same condition at startup. (`5ce2f8e`)
 - **Model errors include details from the catalog when available.** If `models` finds no match
   or `spawn` or `set` cannot find or authorize a model, the CLI prints the catalog detail after
   the error. A successful command prints no catalog warning. (`734e158`)
 - **The CLI no longer passes the terminal's `OSC7577_TOKEN` to extensions or runners.** It
-  clears the program resume token before `spawn` loads extensions to choose a model. (`288cd97`)
+  clears the token at startup, before checking a model or launching a runner. (`288cd97`)
 
 ## 0.7.0 — 2026-11-22
 

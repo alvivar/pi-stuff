@@ -25,7 +25,7 @@ ships.
 
 ## Release
 
-4. [ ] **Publish 0.9.0** — the owner publishes by hand.
+4. [ ] **Publish 0.8.0** — the owner publishes by hand.
 
 ## Decide later
 
