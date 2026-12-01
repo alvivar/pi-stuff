@@ -6,11 +6,21 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ---
 
+## Unreleased
+
+### Changed
+
+- **Pi host packages are declared as optional peer dependencies.** `package.json` lists `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox`, which the extension imports from the host Pi, as optional `peerDependencies` with range `*`. npm does not install them with pi-link, and the extension keeps using the copies Pi provides.
+
+---
+
 ## 0.7.1 — 2026-11-29
 
 ### Changed
 
-- **Cleaner, more consistent extension notifications.** The double-failure startup/reconnect warning now reads `Could not join or host the link on :<port> (<reason>); retrying...`, summarizing `EADDRINUSE` as `port is in use` and `EACCES` as `permission denied` while keeping the raw error message for other listen errors. Hub error notifications drop the redundant `Link: ` prefix, `/link-name` on a client reads `Reconnecting; requesting "<name>"...`, and `/link-name` with no argument or session name reads `No session name set (current name: "<name>"); use /link-name <name>`.
+- **Cleaner, more consistent extension notifications.** The double-failure startup/reconnect warning now reads `Could not join or host the link on :<port> (<reason>); retrying...`, summarizing `EADDRINUSE` as `port is in use` and `EACCES` as `permission denied` while keeping the raw error message for other listen errors. Hub error notifications drop the redundant `Link: ` prefix, `/link-name` on a client reads `Reconnecting; requesting "<name>"...`, and `/link-name` with no argument or session name reads `No session name set (current name: "<name>"); use /link-name <name>`. The `link_compact` result drops its trailing period: `Compact request sent to "<name>" [<id>]; the result will arrive as a link notification`.
+
+- **Refreshed npm package description and keywords.** The description now reads `Inter-agent messaging and multi-agent coordination across multiple Pi terminals over a local WebSocket link.`, and the keywords add `pi-extension`, `inter-agent`, `inter-terminal`, `messaging` and `coordination`.
 
 ### Fixed
 
