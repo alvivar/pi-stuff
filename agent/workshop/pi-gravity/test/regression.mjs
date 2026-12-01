@@ -1,0 +1,824 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const EXT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function resolvePiNodeModules() {
+	if (process.env.PI_NODE_MODULES) return process.env.PI_NODE_MODULES;
+	const agentDir = path.join(os.homedir(), ".pi", "agent", "install");
+	const current = path.join(agentDir, "current", "node_modules");
+	if (fs.existsSync(path.join(current, "@earendil-works", "pi-ai"))) return current;
+	const releasesDir = path.join(agentDir, "releases");
+	if (fs.existsSync(releasesDir)) {
+		const releases = fs
+			.readdirSync(releasesDir, { withFileTypes: true })
+			.filter((d) => d.isDirectory())
+			.map((d) => d.name)
+			.sort()
+			.reverse();
+		for (const rel of releases) {
+			const nm = path.join(releasesDir, rel, "node_modules");
+			if (fs.existsSync(path.join(nm, "@earendil-works", "pi-ai"))) return nm;
+		}
+	}
+	throw new Error("Could not locate Pi node_modules; set PI_NODE_MODULES=/path/to/node_modules");
+}
+
+const PI_NM = resolvePiNodeModules();
+const { createJiti } = require(path.join(PI_NM, "jiti"));
+const jiti = createJiti(import.meta.url, {
+	interopDefault: true,
+	moduleCache: false,
+	alias: {
+		"@earendil-works/pi-ai": path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js"),
+		"@earendil-works/pi-tui": path.join(PI_NM, "@earendil-works", "pi-tui", "dist", "index.js"),
+		"@earendil-works/pi-coding-agent": path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "index.js"),
+	},
+});
+
+const indexMod = await jiti.import(path.join(EXT_DIR, "index.ts"));
+const toolUi = await jiti.import(path.join(EXT_DIR, "tool-ui.ts"));
+
+const themeStub = {
+	fg: (_token, text) => text,
+	bg: (_token, text) => text,
+	bold: (text) => text,
+};
+const renderOpts = (expanded) => ({
+	expanded,
+	keyHint: (_id, desc) => `ctrl+o ${desc}`,
+});
+
+// =========================================================================
+// TEST 1: Tool UI metadata capping, read_file preview gating, manage_task
+// =========================================================================
+{
+	const tools = [];
+	const startMap = new Map();
+	const cwd = "C:\\repo";
+
+	// 1a. 10 KB command clipped to 200 chars, no title stored when target exists
+	const hugeCmd = 'powershell -Command "' + "Write-Host hello; ".repeat(600) + '"';
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{
+			toolCallId: "cmd1",
+			name: "run_command",
+			kind: "execute",
+			title: hugeCmd,
+			status: "in_progress",
+			rawInput: { CommandLine: hugeCmd },
+		},
+		cwd,
+		startMap,
+	);
+	assert.equal(tools.length, 1);
+	assert.equal(tools[0].target.length, 200);
+	assert.ok(tools[0].target.endsWith("…"));
+	assert.equal(tools[0].title, undefined);
+
+	// 1b. Completion update with generic title must NOT overwrite target or re-add title
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{
+			toolCallId: "cmd1",
+			title: "Command finished",
+			status: "completed",
+			rawOutput: { exit_code: 0, output: "Created At: now\nCommand output:\nOK done" },
+		},
+		cwd,
+		startMap,
+	);
+	assert.equal(tools[0].target.length, 200);
+	assert.equal(tools[0].title, undefined);
+	assert.equal(tools[0].outputPreview, "OK done");
+
+	// 1c. Successful read_file skips outputPreview; failed read_file preserves it
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{
+			toolCallId: "read-ok",
+			name: "read_file",
+			kind: "read",
+			title: "File C:\\repo\\src\\app.ts",
+			status: "completed",
+			rawInput: { Path: "C:\\repo\\src\\app.ts", StartLine: 1, EndLine: 44 },
+			rawOutput: { output: "Showing lines 1-44 of 44\n1: export const x = 1;" },
+		},
+		cwd,
+		startMap,
+	);
+	assert.equal(tools.find((t) => t.id === "read-ok").outputPreview, undefined);
+
+	// Provisional read_file diagnostic survives subsequent failed update without output
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{
+			toolCallId: "read-stream-fail",
+			name: "read_file",
+			kind: "read",
+			status: "in_progress",
+			rawInput: { Path: "C:\\repo\\secret.ts" },
+			rawOutput: { output: "EACCES: permission denied" },
+		},
+		cwd,
+		startMap,
+	);
+	toolUi.upsertAcpToolRecord(tools, { toolCallId: "read-stream-fail", status: "failed" }, cwd, startMap);
+	assert.equal(tools.find((t) => t.id === "read-stream-fail").outputPreview, "EACCES: permission denied");
+
+	// Provisional read_file body is stripped once completed succeeds
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{
+			toolCallId: "read-stream-ok",
+			name: "read_file",
+			kind: "read",
+			status: "in_progress",
+			rawInput: { Path: "C:\\repo\\ok.ts" },
+			rawOutput: { output: "1: const a = 1;" },
+		},
+		cwd,
+		startMap,
+	);
+	toolUi.upsertAcpToolRecord(tools, { toolCallId: "read-stream-ok", status: "completed" }, cwd, startMap);
+	assert.equal(tools.find((t) => t.id === "read-stream-ok").outputPreview, undefined);
+
+	// Fallback title from rawName is also capped at 200 chars
+	const longName = "custom_tool_" + "z".repeat(250);
+	toolUi.upsertAcpToolRecord(tools, { toolCallId: "long-name", name: longName, status: "completed" }, cwd, startMap);
+	const longNameRec = tools.find((t) => t.id === "long-name");
+	assert.equal(longNameRec.title.length, 200);
+	assert.ok(longNameRec.title.endsWith("…"));
+
+	// 1d. manage_task formatting & legacy title-only compatibility
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{
+			toolCallId: "mt1",
+			name: "manage_task",
+			kind: "other",
+			title: "Run manage_task",
+			status: "completed",
+			rawInput: { Action: "status", TaskId: "task-42" },
+		},
+		cwd,
+		startMap,
+	);
+	toolUi.upsertAcpToolRecord(
+		tools,
+		{ toolCallId: "mt2", name: "manage_task", kind: "other", title: "Run manage_task", status: "completed" },
+		cwd,
+		startMap,
+	);
+	const legacy = [{ id: "old", title: "legacy-title", kind: "execute", status: "completed" }];
+	const box = toolUi.renderAgyActionsEntry({ assistantTimestamp: 1, tools: [...tools, ...legacy] }, renderOpts(true), themeStub);
+	const rendered = box.render(140).join("\n");
+	assert.ok(rendered.includes("task   status task-42"));
+	assert.ok(rendered.includes("task   manage_task"));
+	assert.ok(rendered.includes("legacy-title"));
+	assert.ok(!rendered.includes("Showing lines 1-44"));
+	assert.ok(rendered.includes("EACCES: permission denied"));
+
+	console.log("TEST_1_TOOL_UI_OK");
+}
+
+// =========================================================================
+// Fake ACP process helper
+// =========================================================================
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-gravity-test-"));
+const spawnCountFile = path.join(tmpDir, "spawns.log");
+const fakeAgyScript = path.join(tmpDir, "acp");
+
+fs.writeFileSync(
+	fakeAgyScript,
+	`
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const countFile = process.env.FAKE_AGY_LOG;
+const mode = process.env.FAKE_AGY_MODE || "catalog";
+fs.appendFileSync(countFile, "spawn:" + mode + "\\n");
+
+const rl = readline.createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+
+let mcpServerUrl = null;
+let mcpAuth = null;
+
+async function callMcpTool(name, args) {
+	const initRes = await fetch(mcpServerUrl, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", Authorization: mcpAuth },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+	});
+	await initRes.json();
+	const callRes = await fetch(mcpServerUrl, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", Authorization: mcpAuth },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }),
+	});
+	return callRes.json();
+}
+
+rl.on("line", async (line) => {
+	if (!line.trim()) return;
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") {
+		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+	} else if (msg.method === "session/new") {
+		fs.appendFileSync(countFile, "session/new:" + mode + "\\n");
+		const srv = msg.params?.mcpServers?.[0];
+		if (srv) {
+			mcpServerUrl = srv.url;
+			const h = (srv.headers || []).find((x) => x.name === "Authorization");
+			mcpAuth = h?.value;
+		}
+		if (mode === "hang") return;
+		if (mode === "empty_catalog") {
+			send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-empty", configOptions: [] } });
+			return;
+		}
+		if (mode === "bad_catalog") {
+			send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-bad", configOptions: "not-an-array" } });
+			return;
+		}
+		if (mode === "missing_value") {
+			send({
+				jsonrpc: "2.0",
+				id: msg.id,
+				result: {
+					sessionId: "sess-group",
+					configOptions: [{ id: "model", options: [{ name: "Group", options: [{ value: "x", name: "X" }] }] }],
+				},
+			});
+			return;
+		}
+		if (mode === "bad_available") {
+			send({
+				jsonrpc: "2.0",
+				id: msg.id,
+				result: {
+					sessionId: "sess-bad-avail",
+					configOptions: [{ id: "model", options: [{ value: "gemini-5-test", name: "Gemini 5 Test" }] }],
+					models: { availableModels: {} },
+				},
+			});
+			return;
+		}
+		if (mode === "catalog") {
+			await new Promise((r) => setTimeout(r, 80));
+		}
+		send({
+			jsonrpc: "2.0",
+			id: msg.id,
+			result: {
+				sessionId: "sess-1",
+				configOptions: [
+					{
+						id: "model",
+						currentValue: "gemini-4-neon",
+						options: [
+							{ value: "gemini-4-neon", name: "Gemini 4 Neon" },
+							{ value: "gemini-5-test", name: "Gemini 5 Test" },
+						],
+					},
+					{
+						id: "thought_level",
+						currentValue: "high",
+						options: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+					},
+				],
+				models: {
+					availableModels: [
+						{ modelId: "gemini-4-neon-low", name: "low" },
+						{ modelId: "gemini-4-neon-high", name: "high" },
+						{ modelId: "gemini-5-test-high", name: "high" },
+					],
+				},
+			},
+		});
+	} else if (msg.method === "session/close") {
+		fs.appendFileSync(countFile, "session/close:" + mode + "\\n");
+		send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	} else if (msg.method === "session/set_config_option") {
+		send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	} else if (msg.method === "session/cancel") {
+		fs.appendFileSync(countFile, "session/cancel:" + mode + "\\n");
+	} else if (msg.method === "session/prompt" && mode === "cumulative_usage") {
+		const sid = msg.params.sessionId;
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 154556, size: 1048576 } },
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Analyzed" } } },
+		});
+		send({
+			jsonrpc: "2.0",
+			id: msg.id,
+			result: {
+				stopReason: "end_turn",
+				usage: {
+					inputTokens: 169175,
+					outputTokens: 40000,
+					thoughtTokens: 13990,
+					cachedReadTokens: 3401021,
+					cachedWriteTokens: 0,
+				},
+			},
+		});
+	} else if (msg.method === "session/prompt") {
+		const sid = msg.params.sessionId;
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: { sessionUpdate: "tool_call", toolCallId: "step1", name: "update_steps", title: "Run update_steps", status: "in_progress" },
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "step1", status: "completed" } },
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "read1",
+					name: "read_file",
+					kind: "read",
+					status: "completed",
+					rawInput: { Path: path.join(process.cwd(), "pre.ts") },
+					rawOutput: { output: "1: secret file body" },
+				},
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "span1",
+					name: "run_command",
+					kind: "execute",
+					status: "in_progress",
+					rawInput: { CommandLine: "long-running-cmd" },
+				},
+			},
+		});
+		await new Promise((r) => setTimeout(r, 25));
+
+		let mcpRes;
+		try {
+			mcpRes = await callMcpTool("link_send", { text: "ping" });
+		} catch {
+			send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+			return;
+		}
+		if (mcpRes?.error) {
+			send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+			return;
+		}
+
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call_update",
+					toolCallId: "span1",
+					title: "Command finished",
+					status: "completed",
+					rawOutput: { exit_code: 0, output: "done" },
+				},
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "edit1",
+					name: "edit_file",
+					kind: "edit",
+					status: "completed",
+					rawInput: { Path: path.join(process.cwd(), "post.ts") },
+				},
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } } },
+		});
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+	}
+});
+`,
+);
+
+const prevCwd = process.cwd();
+process.chdir(tmpDir);
+process.env.AGY_BIN = process.execPath;
+process.env.FAKE_AGY_LOG = spawnCountFile;
+
+function createMockPi(opts = {}) {
+	let providerConfig = null;
+	const handlers = new Map();
+	const events = [];
+	const pi = {
+		registerEntryRenderer() {},
+		registerProvider(name, config) {
+			providerConfig = { name, config };
+		},
+		on(event, fn) {
+			handlers.set(event, fn);
+		},
+		appendEntry(customType, data) {
+			if (opts.throwOnAppend && customType === "pi-gravity-actions") {
+				throw new Error("disk full");
+			}
+			events.push({ kind: "appendEntry", customType, data, at: Date.now() });
+		},
+	};
+	return { pi, getProvider: () => providerConfig, handlers, events };
+}
+
+function readLogLines() {
+	if (!fs.existsSync(spawnCountFile)) return [];
+	return fs.readFileSync(spawnCountFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
+}
+
+async function waitForLog(entry, timeoutMs = 2000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (readLogLines().includes(entry)) return;
+		await new Promise((r) => setTimeout(r, 15));
+	}
+	throw new Error(`Timed out waiting for log entry: ${entry}`);
+}
+
+try {
+	const piAi = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js").replace(/\\/g, "/"));
+	const composer = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "provider-composer.js").replace(/\\/g, "/"));
+	const emptyModelConfig = { getProvider: () => undefined };
+
+	// =========================================================================
+	// TEST 2: Catalog refresh, generation replacement, malformed rejection, API isolation
+	// =========================================================================
+	{
+		const { pi, getProvider, handlers } = createMockPi();
+		indexMod.default(pi);
+		const { config } = getProvider();
+		assert.equal(config.api, "pi-gravity-acp");
+
+		// Foreign API entries cached under the same "agy" provider key must be ignored
+		const foreign = indexMod.fromStoredModels({
+			checkedAt: Date.now(),
+			models: [
+				{
+					type: "chat",
+					id: "gemini-foreign",
+					name: "Foreign",
+					api: "agy-acp",
+					provider: "agy",
+					baseUrl: "acp://agy",
+					reasoning: true,
+					input: ["text"],
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: 1_048_576,
+					maxTokens: 65_536,
+				},
+			],
+		});
+		assert.equal(foreign.length, 0, "Stored models from a foreign API must be ignored");
+
+		// Stuck ACP refresh aborted via Pi Models.refresh kills ephemeral process and next force succeeds
+		const store1 = new piAi.InMemoryModelsStore();
+		const models1 = piAi.createModels({ modelsStore: store1 });
+		models1.setProvider(composer.composeModelProvider("agy", undefined, emptyModelConfig, config));
+
+		process.env.FAKE_AGY_MODE = "hang";
+		const hangCtrl = new AbortController();
+		const hangPromise = models1.refresh({ allowNetwork: true, providers: ["agy"], signal: hangCtrl.signal });
+		await waitForLog("session/new:hang");
+		hangCtrl.abort();
+		const hangRes = await hangPromise;
+		assert.equal(hangRes.aborted, true);
+		assert.equal(hangRes.errors.size, 0);
+
+		process.env.FAKE_AGY_MODE = "catalog";
+		const afterHangRes = await models1.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
+		assert.equal(afterHangRes.errors.size, 0);
+		assert.ok(models1.getModel("agy", "gemini-5-test"));
+
+		// Aborted refresh must never pollute subsequent offline fallback
+		const mockAbort = createMockPi();
+		indexMod.default(mockAbort.pi);
+		const cfgAbort = mockAbort.getProvider().config;
+		const abortCtrl = new AbortController();
+		setTimeout(() => abortCtrl.abort(), 20);
+		await cfgAbort
+			.refreshModels({ allowNetwork: true, signal: abortCtrl.signal, publish: async () => true })
+			.catch(() => {});
+		await new Promise((r) => setTimeout(r, 120));
+		const offlineAfterAbort = await cfgAbort.refreshModels({
+			allowNetwork: false,
+			stored: undefined,
+			signal: new AbortController().signal,
+			publish: async () => true,
+		});
+		assert.ok(!offlineAfterAbort.some((m) => m.id === "gemini-5-test"));
+		assert.ok(offlineAfterAbort.some((m) => m.id === "gemini-4-neon"));
+
+		// Empty, malformed, missing-value, or invalid-availableModels catalog must reject & preserve prior cache
+		const store = new piAi.InMemoryModelsStore();
+		const models = piAi.createModels({ modelsStore: store });
+		const mock5 = createMockPi();
+		indexMod.default(mock5.pi);
+		models.setProvider(composer.composeModelProvider("agy", undefined, emptyModelConfig, mock5.getProvider().config));
+
+		process.env.FAKE_AGY_MODE = "catalog";
+		const okRes = await models.refresh({ allowNetwork: true, providers: ["agy"] });
+		assert.equal(okRes.errors.size, 0);
+		const beforeBad = await store.read("agy");
+		assert.ok(beforeBad.models.some((m) => m.id === "gemini-5-test"));
+
+		for (const badMode of ["empty_catalog", "bad_catalog", "missing_value", "bad_available"]) {
+			process.env.FAKE_AGY_MODE = badMode;
+			const errRes = await models.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
+			assert.equal(errRes.errors.size, 1, `bad mode ${badMode} must report refresh error`);
+			const afterBad = await store.read("agy");
+			assert.equal(afterBad.checkedAt, beforeBad.checkedAt, `checkedAt must not be renewed on ${badMode}`);
+			assert.equal(models.getModel("agy", "gemini-5-test")?.reasoning, true, `reasoning must be preserved on ${badMode}`);
+			assert.equal(models.getModel("agy", "undefined"), undefined, `must never register 'undefined' model on ${badMode}`);
+		}
+
+		// session_shutdown mid-refresh must never persist afterwards
+		const mockShut = createMockPi();
+		indexMod.default(mockShut.pi);
+		const cfgShut = mockShut.getProvider().config;
+		let persistedAfterShutdown = false;
+		process.env.FAKE_AGY_MODE = "catalog";
+		const shutPromise = cfgShut
+			.refreshModels({
+				allowNetwork: true,
+				force: true,
+				signal: new AbortController().signal,
+				publish: async () => {
+					persistedAfterShutdown = true;
+					return true;
+				},
+			})
+			.catch(() => {});
+		setTimeout(() => void mockShut.handlers.get("session_shutdown")?.(), 20);
+		await shutPromise;
+		assert.equal(persistedAfterShutdown, false);
+
+		// Overlapping refreshes replace generation cleanly with 0 errors
+		process.env.FAKE_AGY_MODE = "catalog";
+		const p1 = models.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
+		await new Promise((r) => setTimeout(r, 20));
+		const p2 = models.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
+		const [mRes1, mRes2] = await Promise.all([p1, p2]);
+		assert.equal(mRes1.errors.size, 0);
+		assert.equal(mRes2.errors.size, 0);
+		assert.ok(models.getModel("agy", "gemini-5-test"));
+
+		await handlers.get("session_shutdown")?.();
+		await mockAbort.handlers.get("session_shutdown")?.();
+		await mock5.handlers.get("session_shutdown")?.();
+		console.log("TEST_2_CATALOG_REFRESH_OK");
+	}
+
+	// =========================================================================
+	// TEST 3: MCP pause partitions finished vs spanning tools & remounts widget immediately
+	// =========================================================================
+	{
+		process.env.FAKE_AGY_MODE = "mcp_turn";
+		const mock3 = createMockPi();
+		indexMod.default(mock3.pi);
+		const cfg3 = mock3.getProvider().config;
+		const widgetEvents = [];
+		await mock3.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: true,
+			ui: {
+				setWidget(key, factory) {
+					assert.equal(key, "pi-gravity-live");
+					widgetEvents.push({ key, mounted: typeof factory === "function" });
+					if (typeof factory === "function") factory({ requestRender() {} }, themeStub);
+				},
+			},
+			sessionManager: { getSessionId: () => "pi-sess-3", getBranch: () => [], getEntries: () => [] },
+		});
+
+		const model = cfg3.models[0];
+		const sysMsg = {
+			role: "system",
+			content: "You are a helpful assistant.",
+			toolsAdded: [
+				{
+					name: "link_send",
+					description: "Send link",
+					parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+				},
+			],
+			timestamp: Date.now(),
+		};
+		const userMsg = { role: "user", content: "Run test", timestamp: Date.now() };
+
+		const stream1 = cfg3.streamSimple(model, { messages: [sysMsg, userMsg] });
+		let msg1 = null;
+		for await (const ev of stream1) {
+			if (ev.type === "error") throw new Error("stream1 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") msg1 = ev.message;
+		}
+		assert.equal(msg1.stopReason, "toolUse");
+		const card1Entries = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
+		assert.equal(card1Entries.length, 1);
+		assert.equal(card1Entries[0].data.tools.length, 1);
+		assert.equal(card1Entries[0].data.tools[0].target, "pre.ts");
+
+		await new Promise((r) => setTimeout(r, 150));
+
+		const tr = {
+			role: "toolResult",
+			toolCallId: msg1.content[0].id,
+			toolName: "link_send",
+			content: [{ type: "text", text: "ok" }],
+			isError: false,
+			timestamp: Date.now(),
+		};
+		const stream2 = cfg3.streamSimple(model, { messages: [sysMsg, userMsg, msg1, tr] });
+		assert.equal(widgetEvents[widgetEvents.length - 1]?.mounted, true);
+		let msg2 = null;
+		for await (const ev of stream2) {
+			if (ev.type === "error") throw new Error("stream2 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") msg2 = ev.message;
+		}
+		assert.equal(msg2.stopReason, "stop");
+		const allCards = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
+		assert.equal(allCards.length, 2);
+		const card2Tools = allCards[1].data.tools;
+		assert.equal(card2Tools.length, 2);
+		const spanRec = card2Tools.find((t) => t.id === "span1");
+		assert.equal(spanRec.target, "long-running-cmd");
+		assert.equal(spanRec.status, "completed");
+		assert.ok(spanRec.durationMs >= 140);
+		assert.ok(mock3.events.some((e) => e.customType === "pi-gravity-sync"));
+
+		await mock3.handlers.get("session_shutdown")?.();
+		console.log("TEST_3_MCP_SPANNING_TOOL_OK");
+	}
+
+	// =========================================================================
+	// TEST 4: appendEntry throw during MCP flush emits error cleanly (no hang)
+	// =========================================================================
+	{
+		process.env.FAKE_AGY_MODE = "mcp_turn";
+		const mock4 = createMockPi({ throwOnAppend: true });
+		indexMod.default(mock4.pi);
+		const cfg4 = mock4.getProvider().config;
+		await mock4.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-4", getBranch: () => [], getEntries: () => [] },
+		});
+
+		const model = cfg4.models[0];
+		const sysMsg = {
+			role: "system",
+			content: "You are a helpful assistant.",
+			toolsAdded: [
+				{
+					name: "link_send",
+					description: "Send link",
+					parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+				},
+			],
+			timestamp: Date.now(),
+		};
+		const userMsg = { role: "user", content: "Run test", timestamp: Date.now() };
+
+		const stream = cfg4.streamSimple(model, { messages: [sysMsg, userMsg] });
+		let errEv = null;
+		for await (const ev of stream) {
+			if (ev.type === "error") errEv = ev;
+		}
+		assert.ok(errEv);
+		assert.equal(errEv.reason, "error");
+		assert.equal(errEv.error.errorMessage, "disk full");
+
+		await mock4.handlers.get("session_shutdown")?.();
+		console.log("TEST_4_MCP_FLUSH_ERROR_OK");
+	}
+
+	// =========================================================================
+	// TEST 5: Usage normalization against real Pi overflow & cache-miss checks
+	// =========================================================================
+	{
+		const { isContextOverflow } = await import(
+			"file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "utils", "overflow.js").replace(/\\/g, "/")
+		);
+		const { detectCacheMiss } = await import(
+			"file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "cache-stats.js").replace(/\\/g, "/")
+		);
+
+		const uMulti = indexMod.normalizeAgyUsage(
+			{ inputTokens: 169175, outputTokens: 40000, thoughtTokens: 13990, cachedReadTokens: 3401021, cachedWriteTokens: 0 },
+			154556,
+		);
+		assert.equal(uMulti.totalTokens, 154556);
+		assert.equal(uMulti.output, 53990);
+		assert.equal(uMulti.cacheWrite, 0);
+		assert.ok(uMulti.input + uMulti.cacheRead + uMulti.cacheWrite <= 154556);
+		const multiMsg = { role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uMulti, timestamp: 1000 };
+		assert.equal(isContextOverflow(multiMsg, 1_048_576), false);
+		assert.equal(isContextOverflow(multiMsg, 200_000), false);
+
+		const uBoundary = indexMod.normalizeAgyUsage(
+			{ inputTokens: 500_000, cachedReadTokens: 500_000, cachedWriteTokens: 500_000, outputTokens: 1000 },
+			1_048_576,
+		);
+		assert.ok(uBoundary.input + uBoundary.cacheRead + uBoundary.cacheWrite <= 1_048_576);
+		assert.equal(
+			isContextOverflow({ role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uBoundary }, 1_048_576),
+			false,
+		);
+
+		const uTrueOverflow = indexMod.normalizeAgyUsage(
+			{ inputTokens: 200_000, cachedReadTokens: 2_000_000, cachedWriteTokens: 0, outputTokens: 1000 },
+			1_060_000,
+		);
+		assert.equal(
+			isContextOverflow({ role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uTrueOverflow }, 1_048_576),
+			true,
+		);
+
+		const uSingle = indexMod.normalizeAgyUsage(
+			{ inputTokens: 2302, outputTokens: 903, cachedReadTokens: 155229, cachedWriteTokens: 0 },
+			158112,
+		);
+		assert.equal(uSingle.input, 2302);
+		assert.equal(uSingle.cacheRead, 155229);
+		assert.equal(uSingle.totalTokens, 158112);
+
+		const nextUsage = indexMod.normalizeAgyUsage(
+			{ inputTokens: 113686, outputTokens: 38398, cachedReadTokens: 1396378, cachedWriteTokens: 0 },
+			160000,
+		);
+		const nextMsg = { role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: nextUsage, timestamp: 2000 };
+		const miss = detectCacheMiss([{ type: "message", message: multiMsg }], nextMsg, { getModel: () => undefined });
+		assert.ok(!miss || miss.missedTokens < 20_000);
+
+		process.env.FAKE_AGY_MODE = "cumulative_usage";
+		const mock5 = createMockPi();
+		indexMod.default(mock5.pi);
+		const cfg5 = mock5.getProvider().config;
+		await mock5.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-5", getBranch: () => [], getEntries: () => [] },
+		});
+		const model = cfg5.models[0];
+		const stream5 = cfg5.streamSimple(model, {
+			messages: [{ role: "user", content: "Inspect codebase", timestamp: Date.now() }],
+		});
+		let doneMsg = null;
+		for await (const ev of stream5) {
+			if (ev.type === "error") throw new Error("stream5 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") doneMsg = ev.message;
+		}
+		assert.ok(doneMsg);
+		assert.equal(doneMsg.usage.totalTokens, 154556);
+		assert.ok(doneMsg.usage.input + doneMsg.usage.cacheRead <= 154556);
+		assert.equal(isContextOverflow(doneMsg, model.contextWindow), false);
+		await mock5.handlers.get("session_shutdown")?.();
+		console.log("TEST_5_USAGE_NORMALIZATION_OK");
+	}
+} finally {
+	process.chdir(prevCwd);
+	try {
+		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	} catch {}
+}

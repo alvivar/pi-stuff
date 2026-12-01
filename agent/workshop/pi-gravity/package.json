@@ -1,0 +1,47 @@
+{
+  "name": "pi-gravity",
+  "version": "0.1.0",
+  "description": "Use Google Antigravity (agy) models in Pi over the Agent Client Protocol (ACP), with dual-context sync, live tool UI, and Pi extension tool bridging.",
+  "author": "alvivar",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alvivar/pi-gravity.git"
+  },
+  "homepage": "https://github.com/alvivar/pi-gravity#readme",
+  "bugs": {
+    "url": "https://github.com/alvivar/pi-gravity/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "antigravity",
+    "agy",
+    "acp",
+    "gemini",
+    "provider"
+  ],
+  "type": "module",
+  "files": [
+    "index.ts",
+    "acp-client.ts",
+    "context-sync.ts",
+    "mcp-bridge.ts",
+    "tool-ui.ts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node test/regression.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

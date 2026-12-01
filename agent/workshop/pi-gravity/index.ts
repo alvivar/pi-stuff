@@ -1,0 +1,1046 @@
+/**
+ * pi-gravity — bridges Google Antigravity CLI (`agy acp`) into Pi as a model provider.
+ * agy runs its own coding tools internally (`--dangerously-skip-permissions` to match Pi),
+ * while Pi extension tools (e.g. pi-link) are bridged via a local MCP server into Pi's native tool loop.
+ * Env: AGY_BIN (optional path to the `agy` binary).
+ */
+import {
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEventStream,
+	createAssistantMessageEventStream,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type JsonObject,
+	type Message,
+	type Model,
+	type ModelsStoreEntry,
+	type RefreshModelsContext,
+	type SimpleStreamOptions,
+	type ThinkingLevel,
+	type ToolResultMessage,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { AcpClient, resolveAgyBinary } from "./acp-client.ts";
+import {
+	type AgyActionsEntryData,
+	type AgySyncState,
+	type AgyToolRecord,
+	buildNextSyncState,
+	buildPromptPlan,
+	collectBranchAgyActions,
+	injectAgyActionsForHandoff,
+	resolveBranchSyncState,
+} from "./context-sync.ts";
+import { MCP_SERVER_NAME, McpBridge, type McpToolResult, selectBridgedTools, toolSetKey } from "./mcp-bridge.ts";
+import {
+	type AgyPlanEntry,
+	createLiveToolWidget,
+	type LiveToolWidgetComponent,
+	MAX_STORED_TOOLS,
+	renderAgyActionsEntry,
+	upsertAcpToolRecord,
+} from "./tool-ui.ts";
+
+const PROVIDER_NAME = "agy";
+const API_NAME = "pi-gravity-acp";
+const BASE_URL = "acp://pi-gravity";
+const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
+const SYNC_ENTRY_TYPE = "pi-gravity-sync";
+const ACTIONS_ENTRY_TYPE = "pi-gravity-actions";
+const WIDGET_KEY = "pi-gravity-live";
+const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+// Prefix of Pi's SUMMARIZATION_SYSTEM_PROMPT used by /compact and /tree branch summarization.
+const PI_SUMMARY_PROMPT_PREFIX = "You are a context summarization assistant.";
+const MCP_TOOL_PREFIX = `mcp_${MCP_SERVER_NAME}_`;
+
+type AcpThoughtLevel = "low" | "medium" | "high" | "xhigh";
+
+const THOUGHT_LEVEL_ORDER: AcpThoughtLevel[] = ["low", "medium", "high", "xhigh"];
+
+interface ModelCatalogEntry {
+	id: string;
+	name: string;
+	contextWindow: number;
+	maxTokens: number;
+	thoughtLevels: AcpThoughtLevel[];
+}
+
+interface SessionConfig {
+	model?: string;
+	thought?: string;
+	thoughtOptions: AcpThoughtLevel[];
+	mcpKey: string;
+}
+
+interface PendingMcpCall {
+	callId: string;
+	name: string;
+	args: JsonObject;
+	resolve: (result: McpToolResult) => void;
+	reject: (err: Error) => void;
+}
+
+interface ActiveTurn {
+	sessionId: string;
+	cwd: string;
+	startedAt: number;
+	lastAssistantTimestamp: number;
+	isSummaryCall: boolean;
+	contextMessages: Message[];
+	output: AssistantMessage;
+	stream: AssistantMessageEventStream | null;
+	openBlock: { index: number; type: "text" | "thinking" } | null;
+	tools: AgyToolRecord[];
+	toolStartTimes: Map<string, number>;
+	ignoredToolCallIds: Set<string>;
+	plan: AgyPlanEntry[];
+	liveWidget?: LiveToolWidgetComponent;
+	widgetMounted: boolean;
+	contextUsed?: number;
+	signal?: AbortSignal;
+	detachAbort?: () => void;
+	// MCP calls waiting to be emitted as Pi toolCalls on the next stream boundary.
+	queuedMcpCalls: PendingMcpCall[];
+	flushMcpTimer?: ReturnType<typeof setTimeout>;
+	// MCP calls already emitted to Pi, awaiting matching ToolResultMessages in the next streamSimple call.
+	awaitingResults: Map<string, PendingMcpCall>;
+}
+
+const DEFAULT_CATALOG: ModelCatalogEntry[] = [
+	{ id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high", "xhigh"] },
+	{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "gemini-4-argon", name: "Gemini 4 Argon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high", "xhigh"] },
+	{ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
+	{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
+	{ id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
+	{ id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200_000, maxTokens: 64_000, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", contextWindow: 200_000, maxTokens: 64_000, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)", contextWindow: 128_000, maxTokens: 32_768, thoughtLevels: [] },
+];
+
+function guessWindow(modelId: string): { contextWindow: number; maxTokens: number } {
+	if (modelId.startsWith("claude-")) return { contextWindow: 200_000, maxTokens: 64_000 };
+	if (modelId.startsWith("gpt-")) return { contextWindow: 128_000, maxTokens: 32_768 };
+	return { contextWindow: 1_048_576, maxTokens: 65_536 };
+}
+
+function buildThinkingLevelMap(levels: AcpThoughtLevel[]): Model<Api>["thinkingLevelMap"] {
+	if (levels.length === 0) return undefined;
+	return {
+		off: null,
+		minimal: null,
+		low: levels.includes("low") ? "low" : null,
+		medium: levels.includes("medium") ? "medium" : null,
+		high: levels.includes("high") ? "high" : null,
+		...(levels.includes("xhigh") ? { xhigh: "xhigh" } : {}),
+	};
+}
+
+function toModel(entry: ModelCatalogEntry): Model<Api> {
+	const thinkingLevelMap = buildThinkingLevelMap(entry.thoughtLevels);
+	return {
+		type: "chat",
+		id: entry.id,
+		name: entry.name,
+		api: API_NAME,
+		provider: PROVIDER_NAME,
+		baseUrl: BASE_URL,
+		reasoning: entry.thoughtLevels.length > 0,
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+		input: ["text", "image"],
+		cost: ZERO_COST,
+		contextWindow: entry.contextWindow,
+		maxTokens: entry.maxTokens,
+	};
+}
+
+const DEFAULT_MODELS: Model<Api>[] = DEFAULT_CATALOG.map(toModel);
+
+function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] | undefined {
+	const configOptions: any[] = Array.isArray(res?.configOptions) ? res.configOptions : [];
+	const modelOpt = configOptions.find((o) => o?.id === "model" || o?.category === "model");
+	const rawAvailable = res?.models?.availableModels;
+	if (rawAvailable !== undefined && !Array.isArray(rawAvailable)) return undefined;
+	const availableModels: { modelId: string; name: string }[] = rawAvailable ?? [];
+	if (!Array.isArray(modelOpt?.options) || modelOpt.options.length === 0) return undefined;
+
+	const entries: ModelCatalogEntry[] = [];
+	for (const opt of modelOpt.options) {
+		const id = typeof opt?.value === "string" ? opt.value.trim() : "";
+		if (!id) return undefined;
+		const levels = THOUGHT_LEVEL_ORDER.filter((lvl) => availableModels.some((m) => m.modelId === `${id}-${lvl}`));
+		const name = typeof opt.name === "string" && opt.name.trim() ? opt.name : id;
+		entries.push({ id, name, ...guessWindow(id), thoughtLevels: levels });
+	}
+	return entries;
+}
+
+export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined): Model<Api>[] {
+	if (!stored?.models?.length) return [];
+	const models: Model<Api>[] = [];
+	for (const m of stored.models) {
+		if (m.provider !== PROVIDER_NAME) continue;
+		if ("type" in m && m.type && m.type !== "chat") continue;
+		const chat = m as Model<Api>;
+		// Ignore cached models written by a different extension/API under the same provider key.
+		if (chat.api !== API_NAME) continue;
+		if (!chat.id || typeof chat.contextWindow !== "number" || typeof chat.maxTokens !== "number") continue;
+		models.push(chat);
+	}
+	return models;
+}
+
+export function isCatalogFresh(stored: Readonly<ModelsStoreEntry> | undefined, now = Date.now()): boolean {
+	return typeof stored?.checkedAt === "number" && now - stored.checkedAt < CATALOG_TTL_MS;
+}
+
+export function resolveThoughtLevel(
+	requested: ThinkingLevel | undefined,
+	available: AcpThoughtLevel[],
+): AcpThoughtLevel | undefined {
+	if (available.length === 0 || !requested) return undefined;
+	const desired: AcpThoughtLevel = requested === "minimal" ? "low" : requested === "max" ? "xhigh" : requested;
+	if (available.includes(desired)) return desired;
+	for (let i = THOUGHT_LEVEL_ORDER.indexOf(desired) - 1; i >= 0; i--) {
+		if (available.includes(THOUGHT_LEVEL_ORDER[i]!)) return THOUGHT_LEVEL_ORDER[i]!;
+	}
+	return available[0];
+}
+
+function mapStopReason(reason?: string): "stop" | "length" | "aborted" {
+	switch (reason) {
+		case "max_tokens":
+			return "length";
+		case "cancelled":
+			return "aborted";
+		default:
+			return "stop";
+	}
+}
+
+function toNonNegInt(value: unknown): number {
+	const n = Number(value ?? 0);
+	return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+/**
+ * Map agy's session/prompt usage into Pi's single-request Usage shape.
+ * Because agy runs internal tool loops inside one prompt, res.usage can be cumulative across
+ * rounds; scaling prompt buckets down to usage_update.used keeps Pi's silent-overflow check
+ * (input + cacheRead > contextWindow) and cache-miss stats aligned with real window occupancy,
+ * at the trade-off that Pi's footer session totals reflect per-turn occupancy rather than
+ * cumulative multi-round prompt tokens (cost is $0 either way).
+ */
+export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): AssistantMessage["usage"] {
+	const u = rawUsage ?? {};
+	const rawInput = toNonNegInt(u.inputTokens);
+	const output = toNonNegInt(u.outputTokens) + toNonNegInt(u.thoughtTokens);
+	const rawCacheRead = toNonNegInt(u.cachedReadTokens);
+	const rawCacheWrite = toNonNegInt(u.cachedWriteTokens);
+	const used = toNonNegInt(contextUsed);
+
+	let input = rawInput;
+	let cacheRead = rawCacheRead;
+	let cacheWrite = rawCacheWrite;
+	const rawPrompt = rawInput + rawCacheRead + rawCacheWrite;
+	if (used > 0 && rawPrompt > used) {
+		const scale = used / rawPrompt;
+		input = Math.floor(rawInput * scale);
+		cacheRead = Math.floor(rawCacheRead * scale);
+		cacheWrite = Math.floor(rawCacheWrite * scale);
+	}
+
+	const totalTokens = used > 0 ? used : toNonNegInt(u.totalTokens) || rawPrompt + output;
+	return {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
+function createEmptyAssistantMessage(model: Model<Api>): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "pending",
+		timestamp: Date.now(),
+	};
+}
+
+function toolResultToMcp(msg: ToolResultMessage): McpToolResult {
+	const content: McpToolResult["content"] = [];
+	for (const part of msg.content) {
+		if (part.type === "text") content.push({ type: "text", text: part.text });
+		else if (part.type === "image") content.push({ type: "image", data: part.data, mimeType: part.mimeType });
+	}
+	if (content.length === 0) content.push({ type: "text", text: "" });
+	return { content, isError: msg.isError };
+}
+
+export function findContinuationResults(
+	messages: Message[],
+	awaitingIds: ReadonlySet<string>,
+): { results: ToolResultMessage[]; steeredContent: McpToolResult["content"] } {
+	// Walk back to the last assistant message so steered user messages (e.g. incoming pi-link chats
+	// or image attachments) appended after a toolResult do not break continuation matching.
+	const results: ToolResultMessage[] = [];
+	const steeredMessages: McpToolResult["content"][] = [];
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i]!;
+		if (m.role === "assistant") break;
+		if (m.role === "toolResult" && awaitingIds.has(m.toolCallId)) {
+			results.unshift(m);
+		} else if (m.role === "user") {
+			const parts: McpToolResult["content"] = [];
+			if (typeof m.content === "string") {
+				const text = m.content.trim();
+				if (text) parts.push({ type: "text", text });
+			} else {
+				for (const p of m.content) {
+					if (p.type === "text" && p.text.trim()) parts.push({ type: "text", text: p.text.trim() });
+					else if (p.type === "image") parts.push({ type: "image", data: p.data, mimeType: p.mimeType });
+				}
+			}
+			if (parts.length > 0) steeredMessages.unshift(parts);
+		}
+	}
+	return { results, steeredContent: steeredMessages.flat() };
+}
+
+export default function (pi: ExtensionAPI) {
+	let client: AcpClient | undefined;
+	let clientCwd: string | undefined;
+	let starting: Promise<AcpClient> | undefined;
+	const activeRefreshClients = new Set<AcpClient>();
+	let shuttingDown = false;
+	const sessionConfigs = new Map<string, SessionConfig>();
+	let syncState: AgySyncState | undefined;
+	let activeCtx: ExtensionContext | undefined;
+	let activeTurn: ActiveTurn | undefined;
+	// Suppresses historical session/update notifications replayed during session/resume or session/load.
+	let replaying = false;
+	let nextMcpCallSeq = 1;
+
+	const mcpBridge = new McpBridge((name, args) => handleBridgedToolCall(name, args));
+
+	const clearWidget = () => {
+		if (activeTurn) {
+			activeTurn.liveWidget?.dispose();
+			activeTurn.liveWidget = undefined;
+			activeTurn.widgetMounted = false;
+		}
+		if (activeCtx?.hasUI) activeCtx.ui.setWidget(WIDGET_KEY, undefined);
+	};
+
+	const rejectPendingMcpCalls = (turn: ActiveTurn, reason: string) => {
+		if (turn.flushMcpTimer) {
+			clearTimeout(turn.flushMcpTimer);
+			turn.flushMcpTimer = undefined;
+		}
+		const err = new Error(reason);
+		for (const call of turn.queuedMcpCalls.splice(0)) call.reject(err);
+		for (const call of turn.awaitingResults.values()) call.reject(err);
+		turn.awaitingResults.clear();
+	};
+
+	const cancelActiveTurn = (reason = "Request was aborted") => {
+		const turn = activeTurn;
+		if (!turn) return;
+		rejectPendingMcpCalls(turn, reason);
+		if (client?.isAlive) {
+			client.notify("session/cancel", { sessionId: turn.sessionId });
+		}
+	};
+
+	const resetClient = () => {
+		cancelActiveTurn("ACP client reset");
+		clearWidget();
+		client?.kill();
+		client = undefined;
+		starting = undefined;
+		sessionConfigs.clear();
+	};
+
+	const shutdown = () => {
+		shuttingDown = true;
+		for (const c of activeRefreshClients) c.kill();
+		activeRefreshClients.clear();
+		resetClient();
+		mcpBridge.close();
+	};
+
+	const reconstruct = (ctx: ExtensionContext) => {
+		activeCtx = ctx;
+		syncState = resolveBranchSyncState(
+			ctx.sessionManager.getBranch(),
+			ctx.sessionManager.getEntries(),
+			SYNC_ENTRY_TYPE,
+			ctx.sessionManager.getSessionId(),
+		);
+	};
+
+	pi.registerEntryRenderer<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, (entry, options, theme) =>
+		renderAgyActionsEntry(entry.data, options, theme),
+	);
+
+	pi.on("context", async (event, ctx) => {
+		if (ctx.model?.provider === PROVIDER_NAME) return;
+		const actions = collectBranchAgyActions(ctx.sessionManager.getBranch(), ACTIONS_ENTRY_TYPE);
+		const next = injectAgyActionsForHandoff(event.messages, actions, PROVIDER_NAME);
+		return next ? { messages: next } : undefined;
+	});
+
+	pi.on("session_start", async (_e, ctx) => reconstruct(ctx));
+	pi.on("session_tree", async (_e, ctx) => reconstruct(ctx));
+	pi.on("before_agent_start", async (_e, ctx) => {
+		activeCtx = ctx;
+	});
+	pi.on("agent_end", async () => {
+		// If Pi ended the run while agy was paused awaiting a Pi toolResult (e.g. Esc during tool execution), abort agy.
+		if (activeTurn && !activeTurn.stream) {
+			cancelActiveTurn("Agent run ended before Pi tool result arrived");
+		}
+	});
+	pi.on("session_shutdown", async () => {
+		shutdown();
+	});
+
+	function updateSessionConfig(sessionId: string, configOptions?: any[], mcpKey?: string): SessionConfig {
+		let cfg = sessionConfigs.get(sessionId);
+		if (!cfg) {
+			cfg = { thoughtOptions: [], mcpKey: mcpKey ?? "" };
+			sessionConfigs.set(sessionId, cfg);
+		}
+		if (mcpKey !== undefined) cfg.mcpKey = mcpKey;
+		if (Array.isArray(configOptions)) {
+			for (const opt of configOptions) {
+				if (opt.id === "model" && typeof opt.currentValue === "string") {
+					cfg.model = opt.currentValue;
+				} else if (opt.id === "thought_level") {
+					if (typeof opt.currentValue === "string") cfg.thought = opt.currentValue;
+					if (Array.isArray(opt.options)) {
+						cfg.thoughtOptions = opt.options.map((o: any) => String(o.value) as AcpThoughtLevel);
+					}
+				}
+			}
+		}
+		return cfg;
+	}
+
+	function closeOpenBlock(turn: ActiveTurn): void {
+		if (!turn.openBlock || !turn.stream) return;
+		const { index, type } = turn.openBlock;
+		const block = turn.output.content[index];
+		turn.openBlock = null;
+		if (type === "text" && block?.type === "text") {
+			turn.stream.push({ type: "text_end", contentIndex: index, content: block.text, partial: turn.output });
+		} else if (type === "thinking" && block?.type === "thinking") {
+			turn.stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: turn.output });
+		}
+	}
+
+	function appendBlock(turn: ActiveTurn, type: "text" | "thinking", delta: string): void {
+		if (!delta || !turn.stream) return;
+		if (turn.openBlock && turn.openBlock.type !== type) closeOpenBlock(turn);
+		if (!turn.openBlock) {
+			const index = turn.output.content.length;
+			turn.output.content.push(type === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "" });
+			turn.openBlock = { index, type };
+			turn.stream.push({ type: `${type}_start`, contentIndex: index, partial: turn.output });
+		}
+		const { index } = turn.openBlock;
+		const block = turn.output.content[index]!;
+		if (block.type === "text") {
+			block.text += delta;
+			turn.stream.push({ type: "text_delta", contentIndex: index, delta, partial: turn.output });
+		} else if (block.type === "thinking") {
+			block.thinking += delta;
+			turn.stream.push({ type: "thinking_delta", contentIndex: index, delta, partial: turn.output });
+		}
+	}
+
+	function isToolFinished(t: AgyToolRecord): boolean {
+		return t.status === "completed" || t.status === "failed";
+	}
+
+	function flushTurnActions(turn: ActiveTurn, assistantTimestamp: number, onlyFinished = false): void {
+		if (turn.isSummaryCall || turn.tools.length === 0) return;
+		const toFlush = onlyFinished ? turn.tools.filter(isToolFinished) : turn.tools;
+		if (toFlush.length === 0) return;
+		const remaining = onlyFinished ? turn.tools.filter((t) => !isToolFinished(t)) : [];
+		pi.appendEntry<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, {
+			assistantTimestamp,
+			tools: toFlush.slice(0, MAX_STORED_TOOLS),
+			totalCount: toFlush.length,
+			durationMs: Math.max(0, Date.now() - turn.startedAt),
+		});
+		turn.tools = remaining;
+		if (onlyFinished) {
+			for (const t of toFlush) {
+				if (t.id) turn.toolStartTimes.delete(t.id);
+			}
+		} else {
+			turn.toolStartTimes.clear();
+		}
+	}
+
+	function flushQueuedMcpCalls(turn: ActiveTurn): void {
+		if (!turn.stream || turn.queuedMcpCalls.length === 0) return;
+		const finishedStream = turn.stream;
+		const batch = turn.queuedMcpCalls.splice(0);
+		try {
+			closeOpenBlock(turn);
+			for (const call of batch) {
+				const index = turn.output.content.length;
+				const block = { type: "toolCall" as const, id: call.callId, name: call.name, arguments: call.args };
+				turn.output.content.push(block);
+				finishedStream.push({ type: "toolcall_start", contentIndex: index, partial: turn.output });
+				finishedStream.push({
+					type: "toolcall_delta",
+					contentIndex: index,
+					delta: JSON.stringify(call.args),
+					partial: turn.output,
+				});
+				finishedStream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: turn.output });
+				turn.awaitingResults.set(call.callId, call);
+			}
+			turn.output.stopReason = "toolUse";
+			turn.stream = null;
+			turn.detachAbort?.();
+			turn.detachAbort = undefined;
+			clearWidget();
+			flushTurnActions(turn, turn.output.timestamp, true);
+			finishedStream.push({ type: "done", reason: "toolUse", message: turn.output });
+			finishedStream.end();
+		} catch (err: any) {
+			const message = err instanceof Error ? err.message : String(err);
+			const error = err instanceof Error ? err : new Error(message);
+			turn.stream = null;
+			turn.detachAbort?.();
+			turn.detachAbort = undefined;
+			clearWidget();
+			for (const call of batch) {
+				turn.awaitingResults.delete(call.callId);
+				call.reject(error);
+			}
+			cancelActiveTurn(message);
+			turn.output.stopReason = "error";
+			turn.output.errorMessage = message;
+			finishedStream.push({ type: "error", reason: "error", error: turn.output });
+			finishedStream.end();
+		}
+	}
+
+	function scheduleMcpFlush(turn: ActiveTurn): void {
+		// Brief tick batches parallel MCP calls from the same agy turn into one Pi toolUse message.
+		if (!turn.stream || turn.queuedMcpCalls.length === 0 || turn.flushMcpTimer) return;
+		turn.flushMcpTimer = setTimeout(() => {
+			turn.flushMcpTimer = undefined;
+			flushQueuedMcpCalls(turn);
+		}, 10);
+	}
+
+	function handleBridgedToolCall(name: string, args: JsonObject): Promise<McpToolResult> {
+		const turn = activeTurn;
+		if (!turn || turn.isSummaryCall) {
+			return Promise.resolve({
+				content: [{ type: "text", text: "Pi tool bridge is unavailable during this turn." }],
+				isError: true,
+			});
+		}
+		return new Promise<McpToolResult>((resolve, reject) => {
+			const callId = `pi_mcp_${nextMcpCallSeq++}`;
+			turn.queuedMcpCalls.push({ callId, name, args, resolve, reject });
+			scheduleMcpFlush(turn);
+		});
+	}
+
+	function handleNotification(method: string, params: any): void {
+		if (method !== "session/update") return;
+		const sessionId = params?.sessionId;
+		const u = params?.update ?? {};
+		// Only update tracked sessions so untracked or already-closed sessions never pollute cache.
+		if (u.sessionUpdate === "config_option_update" && typeof sessionId === "string" && sessionConfigs.has(sessionId)) {
+			updateSessionConfig(sessionId, u.configOptions);
+		}
+		if (replaying || !activeTurn || sessionId !== activeTurn.sessionId) return;
+
+		const turn = activeTurn;
+		switch (u.sessionUpdate) {
+			case "agent_thought_chunk":
+				if (u.content?.type === "text") appendBlock(turn, "thinking", String(u.content.text ?? ""));
+				break;
+			case "agent_message_chunk":
+				if (u.content?.type === "text") appendBlock(turn, "text", String(u.content.text ?? ""));
+				break;
+			case "tool_call":
+			case "tool_call_update": {
+				// Bridged Pi tools render natively in Pi's transcript; update_steps is already shown via plan updates.
+				const id = String(u.toolCallId ?? "");
+				const rawName = String(u.name ?? "");
+				const rawTitle = String(u.title ?? "");
+				const isIgnoredTool =
+					turn.ignoredToolCallIds.has(id) ||
+					rawName.startsWith(MCP_TOOL_PREFIX) ||
+					rawTitle.includes(MCP_TOOL_PREFIX) ||
+					rawName === "update_steps" ||
+					rawTitle === "Run update_steps";
+				if (isIgnoredTool) {
+					if (id) turn.ignoredToolCallIds.add(id);
+					break;
+				}
+
+				closeOpenBlock(turn);
+				upsertAcpToolRecord(turn.tools, u, turn.cwd, turn.toolStartTimes);
+				updateLiveWidget(turn);
+				break;
+			}
+			case "plan":
+				turn.plan = (u.entries ?? []).map((e: any) => ({
+					content: String(e.content ?? ""),
+					status: String(e.status ?? "pending"),
+				}));
+				updateLiveWidget(turn);
+				break;
+			case "usage_update":
+				if (typeof u.used === "number") turn.contextUsed = u.used;
+				break;
+		}
+	}
+
+	async function handleRequest(method: string, params: any): Promise<any> {
+		if (method !== "session/request_permission") {
+			throw Object.assign(new Error(`Method not supported: ${method}`), { code: -32601 });
+		}
+		const turn = activeTurn;
+		if (!turn || turn.sessionId !== params?.sessionId || turn.signal?.aborted) {
+			return { outcome: { outcome: "cancelled" } };
+		}
+		const allow = (params?.options ?? []).find((o: any) => String(o.kind).startsWith("allow"));
+		return allow
+			? { outcome: { outcome: "selected", optionId: allow.optionId } }
+			: { outcome: { outcome: "cancelled" } };
+	}
+
+	async function getClient(cwd: string): Promise<AcpClient> {
+		if (client?.isAlive && clientCwd === cwd) return client;
+		if (starting && clientCwd === cwd) return starting;
+		resetClient();
+		clientCwd = cwd;
+		const c = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
+		c.onNotification = handleNotification;
+		c.onRequest = handleRequest;
+		c.onExit = () => {
+			if (client === c) {
+				client = undefined;
+				sessionConfigs.clear();
+			}
+		};
+		starting = c.start().then(
+			() => {
+				client = c;
+				starting = undefined;
+				return c;
+			},
+			(err) => {
+				starting = undefined;
+				c.kill();
+				throw err;
+			},
+		);
+		return starting;
+	}
+
+	async function ensureAcpSession(
+		c: AcpClient,
+		cwd: string,
+		mode: "continue" | "fresh",
+		mcpServers: any[],
+		mcpKey: string,
+	): Promise<{ sessionId: string; resumed: boolean }> {
+		if (mode === "continue" && syncState?.sessionId && syncState.cwd === cwd) {
+			const existing = sessionConfigs.get(syncState.sessionId);
+			if (existing) {
+				// If Pi's active extension tools changed (e.g. /link-connect), close the old session and start fresh.
+				if (existing.mcpKey === mcpKey) {
+					return { sessionId: syncState.sessionId, resumed: true };
+				}
+				sessionConfigs.delete(syncState.sessionId);
+				void c.request("session/close", { sessionId: syncState.sessionId }).catch(() => {});
+			} else {
+				const caps = c.initializeResult?.agentCapabilities ?? {};
+				const attempts: [string, any][] = [];
+				if (caps.sessionCapabilities?.resume) {
+					attempts.push(["session/resume", { sessionId: syncState.sessionId, cwd, mcpServers }]);
+				}
+				if (caps.loadSession) {
+					attempts.push(["session/load", { sessionId: syncState.sessionId, cwd, mcpServers }]);
+				}
+				for (const [method, params] of attempts) {
+					try {
+						replaying = true;
+						const res: any = await c.request(method, params);
+						updateSessionConfig(syncState.sessionId, res?.configOptions, mcpKey);
+						return { sessionId: syncState.sessionId, resumed: true };
+					} catch {
+						// try next method or fall through to a fresh session
+					} finally {
+						replaying = false;
+					}
+				}
+			}
+		}
+
+		const res: any = await c.request("session/new", { cwd, mcpServers });
+		const sessionId = String(res.sessionId);
+		updateSessionConfig(sessionId, res?.configOptions, mcpKey);
+		return { sessionId, resumed: false };
+	}
+
+	async function applyModelAndThinking(
+		c: AcpClient,
+		sessionId: string,
+		modelId: string,
+		reasoning: ThinkingLevel | undefined,
+	): Promise<void> {
+		let cfg = sessionConfigs.get(sessionId) ?? updateSessionConfig(sessionId);
+
+		if (cfg.model !== modelId) {
+			const res: any = await c.request("session/set_config_option", {
+				sessionId,
+				configId: "model",
+				value: modelId,
+			});
+			cfg = updateSessionConfig(sessionId, res?.configOptions);
+			cfg.model = modelId;
+		}
+
+		const targetThought = resolveThoughtLevel(reasoning, cfg.thoughtOptions);
+		if (targetThought && cfg.thought !== targetThought) {
+			const res: any = await c.request("session/set_config_option", {
+				sessionId,
+				configId: "thought_level",
+				value: targetThought,
+			});
+			cfg = updateSessionConfig(sessionId, res?.configOptions);
+			cfg.thought = targetThought;
+		}
+	}
+
+	function updateLiveWidget(turn: ActiveTurn): void {
+		if (turn.isSummaryCall || !activeCtx?.hasUI || !turn.stream) return;
+		if (turn.tools.length === 0 && turn.plan.length === 0) return;
+		if (turn.liveWidget) {
+			turn.liveWidget.update();
+			return;
+		}
+		if (turn.widgetMounted) return;
+		turn.widgetMounted = true;
+		activeCtx.ui.setWidget(WIDGET_KEY, (tui, theme) => {
+			const widget = createLiveToolWidget(tui, theme, turn);
+			turn.liveWidget = widget;
+			return widget;
+		});
+	}
+
+	function attachAbort(turn: ActiveTurn, signal: AbortSignal | undefined): void {
+		turn.detachAbort?.();
+		turn.signal = signal;
+		if (!signal) {
+			turn.detachAbort = undefined;
+			return;
+		}
+		const onAbort = () => cancelActiveTurn("Request was aborted");
+		signal.addEventListener("abort", onAbort, { once: true });
+		turn.detachAbort = () => signal.removeEventListener("abort", onAbort);
+	}
+
+	function resumePausedTurn(
+		turn: ActiveTurn,
+		model: Model<Api>,
+		context: TranscriptContext,
+		results: ToolResultMessage[],
+		steeredContent: McpToolResult["content"],
+		options?: SimpleStreamOptions,
+	): AssistantMessageEventStream {
+		const stream = createAssistantMessageEventStream();
+		const output = createEmptyAssistantMessage(model);
+		// Ensure distinct monotonic timestamps across MCP segments so handoff lookup never collides.
+		output.timestamp = Math.max(output.timestamp, turn.lastAssistantTimestamp + 1);
+		turn.lastAssistantTimestamp = output.timestamp;
+		turn.startedAt = Date.now();
+
+		turn.contextMessages = context.messages;
+		turn.output = output;
+		turn.stream = stream;
+		turn.openBlock = null;
+		attachAbort(turn, options?.signal);
+
+		stream.push({ type: "start", partial: output });
+
+		if (options?.signal?.aborted) {
+			turn.stream = null;
+			output.stopReason = "aborted";
+			output.errorMessage = "Request was aborted";
+			stream.push({ type: "error", reason: "aborted", error: output });
+			stream.end();
+			cancelActiveTurn("Request was aborted");
+			return stream;
+		}
+
+		// Remount the live widget immediately if an internal tool or plan survived the MCP pause.
+		updateLiveWidget(turn);
+
+		results.forEach((tr, idx) => {
+			const pending = turn.awaitingResults.get(tr.toolCallId);
+			if (!pending) return;
+			turn.awaitingResults.delete(tr.toolCallId);
+			const mcpResult = toolResultToMcp(tr);
+			if (idx === results.length - 1 && steeredContent.length > 0) {
+				mcpResult.content.push(
+					{ type: "text", text: "\n\n[Incoming message received in Pi while this tool ran:]" },
+					...steeredContent,
+				);
+			}
+			pending.resolve(mcpResult);
+		});
+
+		// Never leave an unmatched parallel MCP call hanging if Pi skipped or aborted one of the batch.
+		for (const orphaned of turn.awaitingResults.values()) {
+			orphaned.resolve({
+				content: [{ type: "text", text: "Tool call was skipped or produced no result in Pi." }],
+				isError: true,
+			});
+		}
+		turn.awaitingResults.clear();
+
+		// If another MCP call arrived while Pi was busy running the previous batch, emit it now.
+		scheduleMcpFlush(turn);
+
+		return stream;
+	}
+
+	function streamAgy(
+		model: Model<Api>,
+		context: TranscriptContext,
+		options?: SimpleStreamOptions,
+	): AssistantMessageEventStream {
+		const systemPrompt = getCurrentSystemPrompt(context.messages);
+		// Compaction and /tree branch summaries are one-off auxiliary calls, not chat turns.
+		const isSummaryCall = systemPrompt?.startsWith(PI_SUMMARY_PROMPT_PREFIX) ?? false;
+
+		// If agy is paused awaiting Pi toolResult(s) from our MCP bridge, resume that in-flight turn.
+		if (!isSummaryCall && activeTurn && activeTurn.awaitingResults.size > 0) {
+			const awaitingIds = new Set(activeTurn.awaitingResults.keys());
+			const { results, steeredContent } = findContinuationResults(context.messages, awaitingIds);
+			if (results.length > 0) {
+				return resumePausedTurn(activeTurn, model, context, results, steeredContent, options);
+			}
+			cancelActiveTurn("Conversation diverged while awaiting Pi tool result");
+		}
+
+		const stream = createAssistantMessageEventStream();
+
+		(async () => {
+			const output = createEmptyAssistantMessage(model);
+			const cwd = activeCtx?.cwd ?? process.cwd();
+			let sessionId: string | undefined;
+			let turn: ActiveTurn | undefined;
+
+			try {
+				if (options?.signal?.aborted) throw new Error("Request was aborted");
+
+				let plan = buildPromptPlan(context.messages, isSummaryCall ? undefined : syncState, cwd);
+				const c = await getClient(cwd);
+
+				let mcpKey = "";
+				let mcpServers: any[] = [];
+				if (!isSummaryCall) {
+					const bridged = selectBridgedTools(getCurrentTools(context.messages));
+					mcpBridge.setTools(bridged);
+					mcpKey = toolSetKey(bridged);
+					if (bridged.length > 0) mcpServers = [await mcpBridge.getServerConfig()];
+				}
+
+				const session = await ensureAcpSession(c, cwd, isSummaryCall ? "fresh" : plan.mode, mcpServers, mcpKey);
+				sessionId = session.sessionId;
+				// If resume/load fell back to a new session (or tools changed), send full history instead of only the delta.
+				if (!isSummaryCall && plan.mode === "continue" && !session.resumed) {
+					plan = buildPromptPlan(context.messages, undefined, cwd);
+				}
+
+				await applyModelAndThinking(c, sessionId, model.id, options?.reasoning);
+
+				const promptBlocks = isSummaryCall
+					? [
+							{
+								type: "text" as const,
+								text: `${systemPrompt}\n\nDo NOT use any tools, read files, or run commands. Only output the requested summary text.`,
+							},
+							...plan.prompt,
+						]
+					: plan.prompt;
+
+				let payload: any = { sessionId, prompt: promptBlocks };
+				if (options?.onPayload) {
+					const replaced = await options.onPayload(payload, model);
+					if (replaced && typeof replaced === "object") payload = replaced;
+				}
+				if (options?.signal?.aborted) throw new Error("Request was aborted");
+
+				turn = {
+					sessionId,
+					cwd,
+					startedAt: Date.now(),
+					lastAssistantTimestamp: output.timestamp,
+					isSummaryCall,
+					contextMessages: context.messages,
+					output,
+					stream,
+					openBlock: null,
+					tools: [],
+					toolStartTimes: new Map(),
+					ignoredToolCallIds: new Set(),
+					plan: [],
+					widgetMounted: false,
+					queuedMcpCalls: [],
+					awaitingResults: new Map(),
+				};
+				activeTurn = turn;
+				attachAbort(turn, options?.signal);
+
+				stream.push({ type: "start", partial: output });
+
+				if (!isSummaryCall) {
+					// Persist a WAL marker before mutating an existing ACP session so abort/crash+restart never reuses it.
+					if (session.resumed) pi.appendEntry(SYNC_ENTRY_TYPE, { sessionId, pending: true });
+					syncState = undefined;
+				}
+				const res: any = await c.request("session/prompt", payload);
+
+				const finalStream = turn.stream;
+				const finalOutput = turn.output;
+				if (!finalStream) return;
+
+				closeOpenBlock(turn);
+
+				finalOutput.usage = normalizeAgyUsage(res?.usage, turn.contextUsed);
+
+				const aborted = turn.signal?.aborted ?? false;
+				const stopReason = aborted ? "aborted" : mapStopReason(res?.stopReason);
+				finalOutput.stopReason = stopReason;
+
+				if (stopReason === "aborted") {
+					finalOutput.errorMessage = "Request was aborted";
+					finalStream.push({ type: "error", reason: "aborted", error: finalOutput });
+					finalStream.end();
+					return;
+				}
+
+				clearWidget();
+				flushTurnActions(turn, finalOutput.timestamp);
+
+				const piSessionId = activeCtx?.sessionManager.getSessionId();
+				if (!isSummaryCall && piSessionId) {
+					syncState = buildNextSyncState(turn.contextMessages, finalOutput, sessionId, cwd, piSessionId);
+					pi.appendEntry(SYNC_ENTRY_TYPE, syncState);
+				}
+
+				finalStream.push({ type: "done", reason: stopReason, message: finalOutput });
+				finalStream.end();
+			} catch (err: any) {
+				const errTurn = turn;
+				const errStream = errTurn ? errTurn.stream : stream;
+				const errOutput = errTurn ? errTurn.output : output;
+				if (errTurn) {
+					rejectPendingMcpCalls(errTurn, "agy turn failed");
+					closeOpenBlock(errTurn);
+				}
+				if (errStream) {
+					const aborted = (errTurn?.signal ?? options?.signal)?.aborted ?? false;
+					errOutput.stopReason = aborted ? "aborted" : "error";
+					errOutput.errorMessage = err instanceof Error ? err.message : String(err);
+					errStream.push({ type: "error", reason: errOutput.stopReason, error: errOutput });
+					errStream.end();
+				}
+			} finally {
+				turn?.detachAbort?.();
+				if (turn) rejectPendingMcpCalls(turn, "agy turn ended");
+				clearWidget();
+				if (activeTurn === turn) activeTurn = undefined;
+				if (isSummaryCall && sessionId && client?.isAlive) {
+					sessionConfigs.delete(sessionId);
+					void client.request("session/close", { sessionId }).catch(() => {});
+				}
+			}
+		})();
+
+		return stream;
+	}
+
+	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[]> {
+		const cwd = activeCtx?.cwd ?? process.cwd();
+		// Isolated ephemeral process per refresh generation (Pi replaces prior generations by aborting signal).
+		const ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
+		activeRefreshClients.add(ephemeral);
+		const onAbort = () => ephemeral.kill();
+		signal.addEventListener("abort", onAbort, { once: true });
+		try {
+			await ephemeral.start();
+			// ACP has no standalone models/list endpoint; models are returned by session/new.
+			const res: any = await ephemeral.request("session/new", { cwd, mcpServers: [] });
+			const parsed = parseCatalogFromSessionResult(res);
+			if (!parsed) throw new Error("agy session/new did not return a valid model catalog");
+			return parsed.map(toModel);
+		} finally {
+			signal.removeEventListener("abort", onAbort);
+			activeRefreshClients.delete(ephemeral);
+			ephemeral.kill();
+		}
+	}
+
+	pi.registerProvider(PROVIDER_NAME, {
+		name: "Antigravity (agy ACP)",
+		baseUrl: BASE_URL,
+		// Non-empty sentinel so Pi marks auth configured; agy handles Google authentication itself.
+		apiKey: "pi-gravity",
+		api: API_NAME,
+		models: DEFAULT_MODELS,
+		async refreshModels(context: RefreshModelsContext) {
+			const storedModels = fromStoredModels(context.stored);
+			const fallback = storedModels.length > 0 ? storedModels : DEFAULT_MODELS;
+			if (shuttingDown || !context.allowNetwork || context.signal.aborted) return fallback;
+			if (!context.force && storedModels.length > 0 && isCatalogFresh(context.stored)) return storedModels;
+
+			const fetched = await fetchLiveCatalog(context.signal);
+			if (shuttingDown || context.signal.aborted) return fallback;
+
+			await context.publish({
+				persist: {
+					models: fetched,
+					checkedAt: Date.now(),
+				},
+			});
+			return fetched;
+		},
+		streamSimple: streamAgy,
+	});
+}
