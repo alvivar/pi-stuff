@@ -36,9 +36,6 @@
   "engines": {
     "node": ">=22.0.0"
   },
-  "scripts": {
-    "test": "node test/regression.mjs"
-  },
   "pi": {
     "extensions": [
       "./index.ts"
