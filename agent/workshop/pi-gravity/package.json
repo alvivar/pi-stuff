@@ -1,6 +1,6 @@
 {
   "name": "pi-gravity",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Use Google Antigravity (agy) models in Pi over the Agent Client Protocol (ACP), with dual-context sync, live tool UI, and Pi extension tool bridging.",
   "author": "alvivar",
   "license": "MIT",

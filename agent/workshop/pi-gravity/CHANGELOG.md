@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 — 2026-12-01
+
+- Declare `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` as `peerDependencies`.
+- Require Node `>=22.19.0`.
+- Trim the built-in fallback model catalog; models are discovered dynamically from `agy acp`.
+- README: no longer hard-codes specific model names.
+
 ## 0.1.0 — 2026-12-01
 
 Initial release of **pi-gravity**.
