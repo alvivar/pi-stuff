@@ -1,8 +1,8 @@
 # pi-gravity
 
-Use Google Antigravity (`agy`) models—including **Gemini 4 Neon**, Carbon, Hydrogen, and 3.8 Flash—directly inside [Pi](https://github.com/badlogic/pi-mono) as a native model provider over the official Agent Client Protocol (`agy acp`).
+Use any model available in your Google Antigravity (`agy`) account directly inside [Pi](https://github.com/badlogic/pi-mono) as a native model provider over the official Agent Client Protocol (`agy acp`).
 
-Pick `agy/gemini-4-neon` from `/model`, toggle thinking depth with `Shift+Tab`, watch real context usage in Pi's footer, and switch freely between Antigravity, Claude, and OpenAI models inside the same Pi conversation.
+Models are discovered dynamically from `agy acp`. Pick any `agy/*` model from `/model`, toggle thinking depth with `Shift+Tab`, watch real context usage in Pi's footer, and switch freely between Antigravity, Claude, and OpenAI models inside the same Pi conversation.
 
 ---
 
@@ -27,7 +27,7 @@ Then run `/reload` inside Pi (or start a new session) and verify the models are 
 pi --list-models agy
 ```
 
-Select any `agy/*` model via `/model` (for example `agy/gemini-4-neon`).
+Select any `agy/*` model reported for your account via `/model`.
 
 ### Configuration
 
@@ -62,7 +62,7 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run by `agy` are not intercepted by Pi extensions (bridged Pi extension tools *do* run through Pi's full tool lifecycle).
 - **Pi's system prompt and `<available_skills>` are not injected yet:** `agy` uses its own system prompt and skills. CLI-based Pi skills (like `pi-dock`) can still be invoked by `agy`'s shell once referenced or registered under `~/.gemini/config/skills/`.
 - **Single active turn per Pi process:** concurrent `agy` streams in one Pi process are not supported.
-- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows in its catalog, so `refreshModels` pairs live model IDs with prefix-based window defaults (`1M` Gemini, `200K` Claude, `128K` GPT-OSS) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
+- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows in its catalog, so `refreshModels` pairs live model IDs with prefix-based window defaults (`1M` default/Gemini, `200K` Claude, `128K` GPT) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
 - **Session token totals reflect window occupancy, not cumulative multi-round tokens:** `agy`'s `session/prompt` usage sums tokens across all internal tool rounds in a turn. Because Pi's `Usage` type has a single set of `input`/`cacheRead`/`cacheWrite` fields—and Pi's overflow detector checks `input + cacheRead > contextWindow`—`pi-gravity` scales those prompt buckets down to `usage_update.used` on multi-round turns so auto-compaction doesn't misfire. Pi's footer token totals therefore track per-turn window occupancy rather than raw cumulative tokens (reported cost is `$0` regardless).
 
 ---

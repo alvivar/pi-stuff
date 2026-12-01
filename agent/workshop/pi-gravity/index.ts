@@ -111,15 +111,12 @@ interface ActiveTurn {
 const DEFAULT_CATALOG: ModelCatalogEntry[] = [
 	{ id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high", "xhigh"] },
 	{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
-	{ id: "gemini-4-argon", name: "Gemini 4 Argon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
 	{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high", "xhigh"] },
-	{ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
 	{ id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
 	{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
 	{ id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
 	{ id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200_000, maxTokens: 64_000, thoughtLevels: ["low", "medium", "high"] },
 	{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", contextWindow: 200_000, maxTokens: 64_000, thoughtLevels: ["low", "medium", "high"] },
-	{ id: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)", contextWindow: 128_000, maxTokens: 32_768, thoughtLevels: [] },
 ];
 
 function guessWindow(modelId: string): { contextWindow: number; maxTokens: number } {
