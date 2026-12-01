@@ -229,7 +229,9 @@ function toNonNegInt(value: unknown): number {
  * Map agy's session/prompt usage into Pi's single-request Usage shape.
  * Because agy runs internal tool loops inside one prompt, res.usage can be cumulative across
  * rounds; scaling prompt buckets down to usage_update.used keeps Pi's silent-overflow check
- * (input + cacheRead > contextWindow) and cache-miss stats aligned with real window occupancy.
+ * (input + cacheRead > contextWindow) and cache-miss stats aligned with real window occupancy,
+ * at the trade-off that Pi's footer session totals reflect per-turn occupancy rather than
+ * cumulative multi-round prompt tokens (cost is $0 either way).
  */
 export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): AssistantMessage["usage"] {
 	const u = rawUsage ?? {};
@@ -248,12 +250,6 @@ export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): Assistan
 		input = Math.floor(rawInput * scale);
 		cacheRead = Math.floor(rawCacheRead * scale);
 		cacheWrite = Math.floor(rawCacheWrite * scale);
-		const rem = used - (input + cacheRead + cacheWrite);
-		if (rem > 0) {
-			if (rawCacheRead >= rawInput && rawCacheRead >= rawCacheWrite) cacheRead += rem;
-			else if (rawInput >= rawCacheWrite) input += rem;
-			else cacheWrite += rem;
-		}
 	}
 
 	const totalTokens = used > 0 ? used : toNonNegInt(u.totalTokens) || rawPrompt + output;
