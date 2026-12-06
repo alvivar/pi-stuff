@@ -311,8 +311,7 @@ function formatResetDuration(resetTime: unknown, nowMs: number): string {
 }
 
 function formatUsageBar(fraction: number, width = 20): string {
-	const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
-	const filled = Math.round(clamped * width);
+	const filled = Math.round(fraction * width);
 	return `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
 }
 
@@ -360,8 +359,8 @@ export function formatAgyUsage(payload: any, nowMs = Date.now()): string {
 				lines.push(`    ${label}  unavailable${reset}`);
 				continue;
 			}
-			const frac = rawFrac ?? 0;
-			const pct = Math.round(Math.max(0, Math.min(1, frac)) * 100);
+			const frac = Math.max(0, Math.min(1, rawFrac ?? 0));
+			const pct = Math.round(frac * 100);
 			const bar = formatUsageBar(frac);
 			const pctText = `${pct}%`.padStart(4);
 			lines.push(`    ${label}  ${bar} ${pctText}${reset}`);
