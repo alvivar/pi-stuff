@@ -1059,7 +1059,7 @@ try {
 			sessionManager: { getSessionId: () => "pi-sess-5e", getBranch: () => [], getEntries: () => [] },
 		});
 		const stderrChunks = [];
-		const origStderrWrite = process.stderr.write.bind(process.stderr);
+		const origStderrWrite = process.stderr.write;
 		process.stderr.write = (chunk) => {
 			stderrChunks.push(String(chunk));
 			return true;
