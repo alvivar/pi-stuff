@@ -1096,7 +1096,22 @@ export default function (pi: ExtensionAPI) {
 
 				const finalStream = turn.stream;
 				const finalOutput = turn.output;
-				if (!finalStream) return;
+				if (!finalStream) {
+					// Turn was cancelled while paused awaiting a Pi MCP toolResult: no final assistant
+					// message will carry usage, so record the full ACP-reported usage directly.
+					if (!shuttingDown && res?.usage) {
+						const fullUsage = splitAgyUsage(res.usage).usage;
+						if (fullUsage.input + fullUsage.output + fullUsage.cacheRead + fullUsage.cacheWrite > 0) {
+							pi.appendUsage({
+								kind: USAGE_KIND,
+								provider: PROVIDER_NAME,
+								model: model.id,
+								usage: fullUsage,
+							});
+						}
+					}
+					return;
+				}
 
 				closeOpenBlock(turn);
 

@@ -479,7 +479,11 @@ rl.on("line", async (line) => {
 			return;
 		}
 		if (mcpRes?.error) {
-			send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+			const cancelledResult =
+				mode === "mcp_cancel_usage"
+					? { stopReason: "cancelled", usage: { inputTokens: 1000, outputTokens: 20, cachedReadTokens: 300, cachedWriteTokens: 0 } }
+					: { stopReason: "cancelled" };
+			send({ jsonrpc: "2.0", id: msg.id, result: cancelledResult });
 			return;
 		}
 
@@ -961,6 +965,53 @@ try {
 		assert.equal(cancelUsageRecords[0].record.usage.input, 900);
 		assert.equal(cancelUsageRecords[0].record.usage.output, 0);
 		await mock5b.handlers.get("session_shutdown")?.();
+
+		// Cancelled while paused awaiting a Pi MCP toolResult (turn.stream === null) must record full ACP usage
+		process.env.FAKE_AGY_MODE = "mcp_cancel_usage";
+		const mock5c = createMockPi();
+		indexMod.default(mock5c.pi);
+		const cfg5c = mock5c.getProvider().config;
+		await mock5c.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-5c", getBranch: () => [], getEntries: () => [] },
+		});
+		const model5c = cfg5c.models[0];
+		const sys5c = {
+			role: "system",
+			content: "You are a helpful assistant.",
+			toolsAdded: [
+				{
+					name: "link_send",
+					description: "Send link",
+					parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+				},
+			],
+			timestamp: Date.now(),
+		};
+		let toolUseMsg = null;
+		for await (const ev of cfg5c.streamSimple(model5c, {
+			messages: [sys5c, { role: "user", content: "Pause and cancel", timestamp: Date.now() }],
+		})) {
+			if (ev.type === "error") throw new Error("stream5c error: " + ev.error?.errorMessage);
+			if (ev.type === "done") toolUseMsg = ev.message;
+		}
+		assert.ok(toolUseMsg && toolUseMsg.stopReason === "toolUse");
+		assert.equal(toolUseMsg.usage.totalTokens, 0);
+		// Abort while paused via agent_end -> rejects MCP call -> ACP returns cancelled with usage
+		await mock5c.handlers.get("agent_end")?.();
+		const deadline5c = Date.now() + 2000;
+		while (Date.now() < deadline5c && !mock5c.events.some((e) => e.kind === "appendUsage")) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		const pausedUsageRecords = mock5c.events.filter((e) => e.kind === "appendUsage");
+		assert.equal(pausedUsageRecords.length, 1);
+		assert.equal(pausedUsageRecords[0].record.kind, "agy_rounds");
+		assert.equal(pausedUsageRecords[0].record.usage.input, 1000);
+		assert.equal(pausedUsageRecords[0].record.usage.output, 20);
+		assert.equal(pausedUsageRecords[0].record.usage.cacheRead, 300);
+		assert.equal(pausedUsageRecords[0].record.usage.totalTokens, 1320);
+		await mock5c.handlers.get("session_shutdown")?.();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
 	}
 
