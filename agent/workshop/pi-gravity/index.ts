@@ -46,6 +46,7 @@ import {
 const PROVIDER_NAME = "agy";
 const API_NAME = "pi-gravity-acp";
 const BASE_URL = "acp://pi-gravity";
+const ACP_ARGS = ["acp", "--dangerously-skip-permissions", "--disable-telemetry"];
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 const SYNC_ENTRY_TYPE = "pi-gravity-sync";
 const ACTIONS_ENTRY_TYPE = "pi-gravity-actions";
@@ -642,7 +643,7 @@ export default function (pi: ExtensionAPI) {
 		if (starting && clientCwd === cwd) return starting;
 		resetClient();
 		clientCwd = cwd;
-		const c = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
+		const c = new AcpClient(resolveAgyBinary(), [...ACP_ARGS], cwd);
 		c.onNotification = handleNotification;
 		c.onRequest = handleRequest;
 		c.onExit = () => {
@@ -996,7 +997,7 @@ export default function (pi: ExtensionAPI) {
 	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[]> {
 		const cwd = activeCtx?.cwd ?? process.cwd();
 		// Isolated ephemeral process per refresh generation (Pi replaces prior generations by aborting signal).
-		const ephemeral = new AcpClient(resolveAgyBinary(), ["acp", "--dangerously-skip-permissions"], cwd);
+		const ephemeral = new AcpClient(resolveAgyBinary(), [...ACP_ARGS], cwd);
 		activeRefreshClients.add(ephemeral);
 		const onAbort = () => ephemeral.kill();
 		signal.addEventListener("abort", onAbort, { once: true });

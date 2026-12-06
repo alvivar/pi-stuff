@@ -203,7 +203,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const countFile = process.env.FAKE_AGY_LOG;
 const mode = process.env.FAKE_AGY_MODE || "catalog";
-fs.appendFileSync(countFile, "spawn:" + mode + "\\n");
+fs.appendFileSync(countFile, "spawn:" + mode + ":" + process.argv.slice(2).join(" ") + "\\n");
 
 const rl = readline.createInterface({ input: process.stdin });
 function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
@@ -813,6 +813,9 @@ try {
 		assert.equal(doneMsg.usage.totalTokens, 154556);
 		assert.ok(doneMsg.usage.input + doneMsg.usage.cacheRead <= 154556);
 		assert.equal(isContextOverflow(doneMsg, model.contextWindow), false);
+		// Verify --disable-telemetry was passed to agy acp spawns
+		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
+		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
 		await mock5.handlers.get("session_shutdown")?.();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
 	}

@@ -32,6 +32,7 @@ Select any `agy/*` model reported for your account via `/model`.
 ### Configuration
 
 - `AGY_BIN` *(optional)*: explicit path to the `agy` binary if it is not on `PATH` or in the default install location.
+- Telemetry is disabled by default on all `agy acp` subprocesses (`--disable-telemetry`).
 
 ---
 
@@ -48,7 +49,7 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **`/resume`, `/tree`, `/fork`:** resuming a Pi session lazily reconnects to the matching `agy` session via `session/resume`. Rolling back in `/tree`, forking, recovering from an interrupted turn, or changing `cwd` automatically starts a fresh `agy` session with the active branch's history.
 
 ### 2. Combined Tools (`agy` Native + Pi Extensions)
-- **Coding & terminal tools:** `agy` runs its own file, search, web, and shell tools internally, launched with `--dangerously-skip-permissions` to match Pi's permissionless workflow. Live progress renders in a themed `@earendil-works/pi-tui` widget above Pi's editor, and finished internal actions flush chronologically into compact collapsible action cards (`Ctrl+O` to expand command outputs and durations) right above each bridged tool call and final reply.
+- **Coding & terminal tools:** `agy` runs its own file, search, web, and shell tools internally, launched with `--dangerously-skip-permissions --disable-telemetry` to match Pi's permissionless workflow with telemetry off. Live progress renders in a themed `@earendil-works/pi-tui` widget above Pi's editor, and finished internal actions flush chronologically into compact collapsible action cards (`Ctrl+O` to expand command outputs and durations) right above each bridged tool call and final reply.
 - **Pi extension tools (`pi-link`, `codemode`, MCP servers, etc.):** any active non-core Pi tool (everything except `read`, `write`, `edit`, `bash`) is automatically exposed to `agy` through an ephemeral, loopback-only Streamable HTTP MCP server (`127.0.0.1` with a per-process random bearer token). When `agy` invokes one, `pi-gravity` pauses the MCP call, emits a native Pi `toolCall`, lets Pi execute it with your real session identity, hooks, and UI, and feeds the `toolResult` back into the same `agy` turn.
 
 ### 3. Compaction
