@@ -41,6 +41,8 @@ Select any `agy/*` model reported for your account via `/model`, or run `/agy-us
 `agy acp` is a stateful agent protocol, whereas Pi's standard providers are stateless. `pi-gravity` bridges both models so Pi stays your primary interface:
 
 ### 1. Synchronized Context & Model Switching
+You can start a conversation with `agy/*`, switch to any other Pi model mid-session, and come back — the context carries over in both directions.
+
 Pi remains the source of truth for the conversation tree. After each `agy` turn, `pi-gravity` stores a lightweight watermark (`sessionId`, message count, and prefix hash) in a `pi-gravity-sync` entry on the current Pi branch:
 
 - **Consecutive `agy` turns:** only your new message (and attached images) is sent; `agy` keeps its own in-session memory without re-sending history.
