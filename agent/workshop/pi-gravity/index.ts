@@ -47,6 +47,7 @@ const PROVIDER_NAME = "agy";
 const API_NAME = "pi-gravity-acp";
 const BASE_URL = "acp://pi-gravity";
 const ACP_ARGS = ["acp", "--dangerously-skip-permissions", "--disable-telemetry"];
+const ACP_NOT_FOUND_CODE = -32002;
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 const SYNC_ENTRY_TYPE = "pi-gravity-sync";
 const ACTIONS_ENTRY_TYPE = "pi-gravity-actions";
@@ -878,14 +879,25 @@ export default function (pi: ExtensionAPI) {
 					if (bridged.length > 0) mcpServers = [await mcpBridge.getServerConfig()];
 				}
 
-				const session = await ensureAcpSession(c, cwd, isSummaryCall ? "fresh" : plan.mode, mcpServers, mcpKey);
+				let session = await ensureAcpSession(c, cwd, isSummaryCall ? "fresh" : plan.mode, mcpServers, mcpKey);
 				sessionId = session.sessionId;
 				// If resume/load fell back to a new session (or tools changed), send full history instead of only the delta.
 				if (!isSummaryCall && plan.mode === "continue" && !session.resumed) {
 					plan = buildPromptPlan(context.messages, undefined, cwd);
 				}
 
-				await applyModelAndThinking(c, sessionId, model.id, options?.reasoning);
+				try {
+					await applyModelAndThinking(c, sessionId, model.id, options?.reasoning);
+				} catch (err: any) {
+					if (err?.code !== ACP_NOT_FOUND_CODE || !session.resumed || isSummaryCall) throw err;
+					// Cached ACP session vanished (e.g. `agy conversations clean` while Pi was open); recover cleanly.
+					sessionConfigs.delete(sessionId);
+					syncState = undefined;
+					plan = buildPromptPlan(context.messages, undefined, cwd);
+					session = await ensureAcpSession(c, cwd, "fresh", mcpServers, mcpKey);
+					sessionId = session.sessionId;
+					await applyModelAndThinking(c, sessionId, model.id, options?.reasoning);
+				}
 
 				const promptBlocks = isSummaryCall
 					? [
@@ -965,6 +977,10 @@ export default function (pi: ExtensionAPI) {
 				finalStream.push({ type: "done", reason: stopReason, message: finalOutput });
 				finalStream.end();
 			} catch (err: any) {
+				if (err?.code === ACP_NOT_FOUND_CODE && sessionId) {
+					sessionConfigs.delete(sessionId);
+					syncState = undefined;
+				}
 				const errTurn = turn;
 				const errStream = errTurn ? errTurn.stream : stream;
 				const errOutput = errTurn ? errTurn.output : output;

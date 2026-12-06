@@ -210,6 +210,8 @@ function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
 
 let mcpServerUrl = null;
 let mcpAuth = null;
+let sessionSeq = 0;
+let staleTriggered = false;
 
 async function callMcpTool(name, args) {
 	const initRes = await fetch(mcpServerUrl, {
@@ -274,11 +276,13 @@ rl.on("line", async (line) => {
 		if (mode === "catalog") {
 			await new Promise((r) => setTimeout(r, 80));
 		}
+		sessionSeq += 1;
+		const newSessionId = "sess-" + sessionSeq;
 		send({
 			jsonrpc: "2.0",
 			id: msg.id,
 			result: {
-				sessionId: "sess-1",
+				sessionId: newSessionId,
 				configOptions: [
 					{
 						id: "model",
@@ -307,7 +311,22 @@ rl.on("line", async (line) => {
 		fs.appendFileSync(countFile, "session/close:" + mode + "\\n");
 		send({ jsonrpc: "2.0", id: msg.id, result: {} });
 	} else if (msg.method === "session/set_config_option") {
+		if (mode === "stale_32002" && msg.params?.sessionId === "sess-1" && !staleTriggered) {
+			staleTriggered = true;
+			send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "Session not found: sess-1" } });
+			return;
+		}
 		send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	} else if (msg.method === "session/prompt" && mode === "stale_32002") {
+		const sid = msg.params.sessionId;
+		const promptText = (msg.params.prompt || []).map((b) => b.text || "").join("\\n");
+		fs.appendFileSync(countFile, "prompt:" + sid + ":" + (promptText.includes("<pi_conversation_history>") ? "handoff" : "direct") + "\\n");
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reply from " + sid } } },
+		});
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
 	} else if (msg.method === "session/cancel") {
 		fs.appendFileSync(countFile, "session/cancel:" + mode + "\\n");
 	} else if (msg.method === "session/prompt" && mode === "cumulative_usage") {
@@ -818,6 +837,47 @@ try {
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
 		await mock5.handlers.get("session_shutdown")?.();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
+	}
+
+	// =========================================================================
+	// TEST 6: Stale ACP session (-32002) recovers transparently to fresh session
+	// =========================================================================
+	{
+		process.env.FAKE_AGY_MODE = "stale_32002";
+		const mock6 = createMockPi();
+		indexMod.default(mock6.pi);
+		const cfg6 = mock6.getProvider().config;
+		await mock6.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-6", getBranch: () => [], getEntries: () => [] },
+		});
+
+		const m1 = cfg6.models[0];
+		const m2 = cfg6.models[1];
+		const u1 = { role: "user", content: "First turn", timestamp: 1000 };
+		let a1 = null;
+		for await (const ev of cfg6.streamSimple(m1, { messages: [u1] })) {
+			if (ev.type === "error") throw new Error("turn1 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") a1 = ev.message;
+		}
+		assert.ok(a1);
+		assert.equal(a1.content[0].text, "Reply from sess-1");
+
+		// Turn 2 changes model -> calls session/set_config_option on sess-1 -> gets -32002 -> recovers via sess-2 + handoff
+		const u2 = { role: "user", content: "Second turn", timestamp: 2000 };
+		let a2 = null;
+		for await (const ev of cfg6.streamSimple(m2, { messages: [u1, a1, u2] })) {
+			if (ev.type === "error") throw new Error("turn2 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") a2 = ev.message;
+		}
+		assert.ok(a2);
+		assert.equal(a2.content[0].text, "Reply from sess-2");
+		const logText = fs.readFileSync(spawnCountFile, "utf8");
+		assert.ok(logText.includes("prompt:sess-1:direct"));
+		assert.ok(logText.includes("prompt:sess-2:handoff"));
+		await mock6.handlers.get("session_shutdown")?.();
+		console.log("TEST_6_STALE_SESSION_RECOVERY_OK");
 	}
 } finally {
 	process.chdir(prevCwd);
