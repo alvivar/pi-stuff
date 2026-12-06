@@ -10,7 +10,7 @@ Models are discovered dynamically from `agy acp`. Pick any `agy/*` model from `/
 
 ### Prerequisites
 
-- **Pi** (`@earendil-works/pi-coding-agent`)
+- **Pi** (`@earendil-works/pi-coding-agent` `>= 1.8.0`)
 - **Google Antigravity CLI (`agy`)**, installed and authenticated (`agy --login` or `agy`)
 
 ### Install
@@ -27,7 +27,7 @@ Then run `/reload` inside Pi (or start a new session) and verify the models are 
 pi --list-models agy
 ```
 
-Select any `agy/*` model reported for your account via `/model`.
+Select any `agy/*` model reported for your account via `/model`, or run `/agy-usage` anytime to check your Antigravity 5-hour and weekly quota without leaving Pi.
 
 ### Configuration
 
@@ -52,9 +52,11 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **Coding & terminal tools:** `agy` runs its own file, search, web, and shell tools internally, launched with `--dangerously-skip-permissions --disable-telemetry` to match Pi's permissionless workflow with telemetry off. Live progress renders in a themed `@earendil-works/pi-tui` widget above Pi's editor, and finished internal actions flush chronologically into compact collapsible action cards (`Ctrl+O` to expand command outputs and durations) right above each bridged tool call and final reply.
 - **Pi extension tools (`pi-link`, `codemode`, MCP servers, etc.):** any active non-core Pi tool (everything except `read`, `write`, `edit`, `bash`) is automatically exposed to `agy` through an ephemeral, loopback-only Streamable HTTP MCP server (`127.0.0.1` with a per-process random bearer token). When `agy` invokes one, `pi-gravity` pauses the MCP call, emits a native Pi `toolCall`, lets Pi execute it with your real session identity, hooks, and UI, and feeds the `toolResult` back into the same `agy` turn.
 
-### 3. Compaction
+### 3. Compaction, Usage & Quota
 - `agy`'s live window occupancy (`usage_update.used`) is reported to Pi's context meter, so auto-compaction in `agy` lowers Pi's meter automatically instead of triggering duplicate compaction.
+- On multi-round turns where `agy`'s cumulative prompt tokens exceed current window occupancy, `pi-gravity` aligns the assistant message's prompt buckets with `usage_update.used` (so Pi's overflow detector never misfires) and records the remaining multi-round delta via Pi's `pi.appendUsage()` so footer and `/session` token totals stay exact.
 - Pi's `/compact` and `/tree` branch summaries run as isolated one-off summary calls (Pi extension tools are omitted, the prompt instructs `agy` not to invoke its native tools on a best-effort basis, the temporary ACP session is closed immediately, and sync state is untouched). On the next chat turn, `agy` starts a fresh session seeded with Pi's pinned summary.
+- `/agy-usage` runs `agy usage --json` in the background and prints your remaining 5-hour and weekly quota bars and reset timers directly in Pi without consuming tokens or starting a conversation.
 
 ---
 
@@ -64,7 +66,6 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **Pi's system prompt and `<available_skills>` are not injected yet:** `agy` uses its own system prompt and skills. CLI-based Pi skills (like `pi-dock`) can still be invoked by `agy`'s shell once referenced or registered under `~/.gemini/config/skills/`.
 - **Single active turn per Pi process:** concurrent `agy` streams in one Pi process are not supported.
 - **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows in its catalog, so `refreshModels` pairs live model IDs with prefix-based window defaults (`1M` default/Gemini, `200K` Claude, `128K` GPT) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
-- **Session token totals reflect window occupancy, not cumulative multi-round tokens:** `agy`'s `session/prompt` usage sums tokens across all internal tool rounds in a turn. Because Pi's `Usage` type has a single set of `input`/`cacheRead`/`cacheWrite` fields—and Pi's overflow detector checks `input + cacheRead > contextWindow`—`pi-gravity` scales those prompt buckets down to `usage_update.used` on multi-round turns so auto-compaction doesn't misfire. Pi's footer token totals therefore track per-turn window occupancy rather than raw cumulative tokens (reported cost is `$0` regardless).
 
 ---
 

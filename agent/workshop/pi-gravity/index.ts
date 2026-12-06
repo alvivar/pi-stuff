@@ -4,6 +4,7 @@
  * while Pi extension tools (e.g. pi-link) are bridged via a local MCP server into Pi's native tool loop.
  * Env: AGY_BIN (optional path to the `agy` binary).
  */
+import { execFile } from "node:child_process";
 import {
 	type Api,
 	type AssistantMessage,
@@ -51,6 +52,8 @@ const ACP_NOT_FOUND_CODE = -32002;
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 const SYNC_ENTRY_TYPE = "pi-gravity-sync";
 const ACTIONS_ENTRY_TYPE = "pi-gravity-actions";
+const USAGE_KIND = "agy_rounds";
+const USAGE_TIMEOUT_MS = 15_000;
 const WIDGET_KEY = "pi-gravity-live";
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 // Prefix of Pi's SUMMARIZATION_SYSTEM_PROMPT used by /compact and /tree branch summarization.
@@ -227,14 +230,17 @@ function toNonNegInt(value: unknown): number {
 }
 
 /**
- * Map agy's session/prompt usage into Pi's single-request Usage shape.
- * Because agy runs internal tool loops inside one prompt, res.usage can be cumulative across
- * rounds; scaling prompt buckets down to usage_update.used keeps Pi's silent-overflow check
- * (input + cacheRead > contextWindow) and cache-miss stats aligned with real window occupancy,
- * at the trade-off that Pi's footer session totals reflect per-turn occupancy rather than
- * cumulative multi-round prompt tokens (cost is $0 either way).
+ * Split agy's session/prompt usage into:
+ *  - `usage`: window-occupancy-aligned usage attached to the AssistantMessage so Pi's
+ *    silent-overflow check (input + cacheRead > contextWindow) and cache-miss stats reflect
+ *    real window occupancy instead of cumulative multi-round tool-loop totals.
+ *  - `extraUsage`: the omitted multi-round prompt delta recorded via Pi's `pi.appendUsage()`,
+ *    keeping footer and `/session` token totals exact without affecting overflow checks.
  */
-export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): AssistantMessage["usage"] {
+export function splitAgyUsage(
+	rawUsage: any,
+	contextUsed?: number,
+): { usage: AssistantMessage["usage"]; extraUsage?: AssistantMessage["usage"] } {
 	const u = rawUsage ?? {};
 	const rawInput = toNonNegInt(u.inputTokens);
 	const output = toNonNegInt(u.outputTokens) + toNonNegInt(u.thoughtTokens);
@@ -245,23 +251,146 @@ export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): Assistan
 	let input = rawInput;
 	let cacheRead = rawCacheRead;
 	let cacheWrite = rawCacheWrite;
+	let extraUsage: AssistantMessage["usage"] | undefined;
 	const rawPrompt = rawInput + rawCacheRead + rawCacheWrite;
 	if (used > 0 && rawPrompt > used) {
 		const scale = used / rawPrompt;
 		input = Math.floor(rawInput * scale);
 		cacheRead = Math.floor(rawCacheRead * scale);
 		cacheWrite = Math.floor(rawCacheWrite * scale);
+		const extraInput = rawInput - input;
+		const extraCacheRead = rawCacheRead - cacheRead;
+		const extraCacheWrite = rawCacheWrite - cacheWrite;
+		const extraTotal = extraInput + extraCacheRead + extraCacheWrite;
+		if (extraTotal > 0) {
+			extraUsage = {
+				input: extraInput,
+				output: 0,
+				cacheRead: extraCacheRead,
+				cacheWrite: extraCacheWrite,
+				totalTokens: extraTotal,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			};
+		}
 	}
 
 	const totalTokens = used > 0 ? used : toNonNegInt(u.totalTokens) || rawPrompt + output;
 	return {
-		input,
-		output,
-		cacheRead,
-		cacheWrite,
-		totalTokens,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		usage: {
+			input,
+			output,
+			cacheRead,
+			cacheWrite,
+			totalTokens,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		extraUsage,
 	};
+}
+
+export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): AssistantMessage["usage"] {
+	return splitAgyUsage(rawUsage, contextUsed).usage;
+}
+
+function formatResetDuration(resetTime: unknown, nowMs: number): string {
+	if (typeof resetTime !== "string" || !resetTime) return "";
+	const resetMs = Date.parse(resetTime);
+	// agy uses Unix epoch (1970-01-01T00:00:00Z) when a bucket is untouched (100% remaining).
+	if (!Number.isFinite(resetMs) || resetMs <= 0) return "";
+	const diffMs = resetMs - nowMs;
+	if (diffMs <= 0) return " (resetting soon)";
+	const totalMins = Math.max(1, Math.round(diffMs / 60_000));
+	const days = Math.floor(totalMins / (24 * 60));
+	const hours = Math.floor((totalMins % (24 * 60)) / 60);
+	const mins = totalMins % 60;
+	const parts: string[] = [];
+	if (days > 0) parts.push(`${days}d`);
+	if (hours > 0) parts.push(`${hours}h`);
+	if (days === 0 && mins > 0) parts.push(`${mins}m`);
+	return parts.length > 0 ? ` (resets in ${parts.join(" ")})` : "";
+}
+
+function formatUsageBar(fraction: number, width = 20): string {
+	const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
+	const filled = Math.round(clamped * width);
+	return `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
+}
+
+function bucketLabel(bucket: any): string {
+	const win = String(bucket?.window ?? "").toLowerCase();
+	if (win === "5h") return "5-hour";
+	if (win === "weekly") return "Weekly";
+	return String(bucket?.name ?? bucket?.window ?? bucket?.id ?? "Limit");
+}
+
+function bucketOrder(bucket: any): number {
+	const win = String(bucket?.window ?? "").toLowerCase();
+	if (win === "5h") return 0;
+	if (win === "weekly") return 1;
+	return 2;
+}
+
+export function formatAgyUsage(payload: any, nowMs = Date.now()): string {
+	if (!payload || typeof payload !== "object") {
+		throw new Error("Unexpected response from agy usage");
+	}
+	if (typeof payload.status === "string" && payload.status !== "SUCCESS") {
+		throw new Error(String(payload.error ?? payload.response ?? `agy usage failed (${payload.status})`));
+	}
+
+	const groups = payload.command?.data?.groups;
+	if (!Array.isArray(groups) || groups.length === 0) {
+		const fallback = typeof payload.response === "string" ? payload.response.trim() : "";
+		if (fallback) return `Antigravity Usage\n${fallback}`;
+		throw new Error("No usage data returned by agy");
+	}
+
+	const lines: string[] = ["Antigravity Usage"];
+	for (const group of groups) {
+		const groupName = String(group?.name ?? "Models");
+		lines.push(`  ${groupName}`);
+		const buckets = Array.isArray(group?.buckets) ? [...group.buckets].sort((a, b) => bucketOrder(a) - bucketOrder(b)) : [];
+		const labelWidth = buckets.reduce((max, b) => Math.max(max, bucketLabel(b).length), 6);
+		for (const bucket of buckets) {
+			const frac = typeof bucket?.remaining_fraction === "number" ? bucket.remaining_fraction : 0;
+			const pct = Math.round(Math.max(0, Math.min(1, frac)) * 100);
+			const label = bucketLabel(bucket).padEnd(labelWidth);
+			const bar = formatUsageBar(frac);
+			const pctText = `${pct}%`.padStart(4);
+			const reset = formatResetDuration(bucket?.reset_time, nowMs);
+			lines.push(`    ${label}  ${bar} ${pctText}${reset}`);
+		}
+	}
+	return lines.join("\n");
+}
+
+function runAgyUsage(cwd: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(
+			resolveAgyBinary(),
+			["usage", "--json"],
+			{ cwd, timeout: USAGE_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 },
+			(err, stdout, stderr) => {
+				if (err) {
+					const detail = (stderr || stdout || "").trim();
+					reject(new Error(detail || err.message));
+					return;
+				}
+				const text = stdout.trim();
+				const start = text.indexOf("{");
+				const end = text.lastIndexOf("}");
+				if (start < 0 || end < start) {
+					reject(new Error(text || "Empty output from agy usage"));
+					return;
+				}
+				try {
+					resolve(formatAgyUsage(JSON.parse(text.slice(start, end + 1))));
+				} catch (parseErr: any) {
+					reject(parseErr instanceof Error ? parseErr : new Error(String(parseErr)));
+				}
+			},
+		);
+	});
 }
 
 function createEmptyAssistantMessage(model: Model<Api>): AssistantMessage {
@@ -399,6 +528,20 @@ export default function (pi: ExtensionAPI) {
 	pi.registerEntryRenderer<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, (entry, options, theme) =>
 		renderAgyActionsEntry(entry.data, options, theme),
 	);
+
+	pi.registerCommand("agy-usage", {
+		description: "Show Antigravity quota usage (5-hour and weekly limits)",
+		handler: async (_args, ctx) => {
+			if (ctx.hasUI) ctx.ui.notify("Checking Antigravity usage...", "info");
+			try {
+				const report = await runAgyUsage(ctx.cwd);
+				if (ctx.hasUI) ctx.ui.notify(report, "info");
+			} catch (err: any) {
+				const message = err instanceof Error ? err.message : String(err);
+				if (ctx.hasUI) ctx.ui.notify(`Failed to check Antigravity usage: ${message}`, "error");
+			}
+		},
+	});
 
 	pi.on("context", async (event, ctx) => {
 		if (ctx.model?.provider === PROVIDER_NAME) return;
@@ -952,7 +1095,8 @@ export default function (pi: ExtensionAPI) {
 
 				closeOpenBlock(turn);
 
-				finalOutput.usage = normalizeAgyUsage(res?.usage, turn.contextUsed);
+				const { usage, extraUsage } = splitAgyUsage(res?.usage, turn.contextUsed);
+				finalOutput.usage = usage;
 
 				const aborted = turn.signal?.aborted ?? false;
 				const stopReason = aborted ? "aborted" : mapStopReason(res?.stopReason);
@@ -967,6 +1111,15 @@ export default function (pi: ExtensionAPI) {
 
 				clearWidget();
 				flushTurnActions(turn, finalOutput.timestamp);
+
+				if (extraUsage) {
+					pi.appendUsage({
+						kind: USAGE_KIND,
+						provider: PROVIDER_NAME,
+						model: model.id,
+						usage: extraUsage,
+					});
+				}
 
 				const piSessionId = activeCtx?.sessionManager.getSessionId();
 				if (!isSummaryCall && piSessionId) {

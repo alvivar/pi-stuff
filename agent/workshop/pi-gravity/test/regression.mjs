@@ -194,6 +194,48 @@ const renderOpts = (expanded) => ({
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-gravity-test-"));
 const spawnCountFile = path.join(tmpDir, "spawns.log");
 const fakeAgyScript = path.join(tmpDir, "acp");
+const fakeUsageScript = path.join(tmpDir, "usage");
+
+fs.writeFileSync(
+	fakeUsageScript,
+	`
+const mode = process.env.FAKE_USAGE_MODE || "ok";
+if (mode === "fail") {
+	process.stderr.write("not authenticated\\n");
+	process.exit(1);
+}
+if (mode === "error_status") {
+	process.stdout.write(JSON.stringify({ status: "ERROR", error: "quota service unavailable" }));
+	process.exit(0);
+}
+process.stdout.write(JSON.stringify({
+	conversation_id: "",
+	status: "SUCCESS",
+	response: "Gemini Models\\tWeekly Limit Remaining\\t99%\\t2026-12-13T05:39:40Z\\n",
+	command: {
+		name: "usage",
+		data: {
+			groups: [
+				{
+					name: "Gemini Models",
+					buckets: [
+						{ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.9853, reset_time: "2099-12-13T05:39:40Z" },
+						{ id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.9613, reset_time: "2099-12-06T10:39:40Z" },
+					],
+				},
+				{
+					name: "Claude and GPT models",
+					buckets: [
+						{ id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+						{ id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+					],
+				},
+			],
+		},
+	},
+}));
+`,
+);
 
 fs.writeFileSync(
 	fakeAgyScript,
@@ -463,9 +505,13 @@ process.env.FAKE_AGY_LOG = spawnCountFile;
 function createMockPi(opts = {}) {
 	let providerConfig = null;
 	const handlers = new Map();
+	const commands = new Map();
 	const events = [];
 	const pi = {
 		registerEntryRenderer() {},
+		registerCommand(name, def) {
+			commands.set(name, def);
+		},
 		registerProvider(name, config) {
 			providerConfig = { name, config };
 		},
@@ -478,8 +524,11 @@ function createMockPi(opts = {}) {
 			}
 			events.push({ kind: "appendEntry", customType, data, at: Date.now() });
 		},
+		appendUsage(record) {
+			events.push({ kind: "appendUsage", record, at: Date.now() });
+		},
 	};
-	return { pi, getProvider: () => providerConfig, handlers, events };
+	return { pi, getProvider: () => providerConfig, handlers, commands, events };
 }
 
 function readLogLines() {
@@ -763,17 +812,33 @@ try {
 			"file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "cache-stats.js").replace(/\\/g, "/")
 		);
 
-		const uMulti = indexMod.normalizeAgyUsage(
+		const splitMulti = indexMod.splitAgyUsage(
 			{ inputTokens: 169175, outputTokens: 40000, thoughtTokens: 13990, cachedReadTokens: 3401021, cachedWriteTokens: 0 },
 			154556,
 		);
+		const uMulti = splitMulti.usage;
 		assert.equal(uMulti.totalTokens, 154556);
 		assert.equal(uMulti.output, 53990);
 		assert.equal(uMulti.cacheWrite, 0);
 		assert.ok(uMulti.input + uMulti.cacheRead + uMulti.cacheWrite <= 154556);
+		assert.ok(splitMulti.extraUsage);
+		assert.equal(uMulti.input + splitMulti.extraUsage.input, 169175);
+		assert.equal(uMulti.cacheRead + splitMulti.extraUsage.cacheRead, 3401021);
+		assert.equal(uMulti.cacheWrite + splitMulti.extraUsage.cacheWrite, 0);
+		assert.equal(splitMulti.extraUsage.output, 0);
+		assert.equal(
+			splitMulti.extraUsage.totalTokens,
+			splitMulti.extraUsage.input + splitMulti.extraUsage.cacheRead + splitMulti.extraUsage.cacheWrite,
+		);
 		const multiMsg = { role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uMulti, timestamp: 1000 };
 		assert.equal(isContextOverflow(multiMsg, 1_048_576), false);
 		assert.equal(isContextOverflow(multiMsg, 200_000), false);
+
+		const splitSingle = indexMod.splitAgyUsage(
+			{ inputTokens: 2302, outputTokens: 903, cachedReadTokens: 155229, cachedWriteTokens: 0 },
+			158112,
+		);
+		assert.equal(splitSingle.extraUsage, undefined);
 
 		const uBoundary = indexMod.normalizeAgyUsage(
 			{ inputTokens: 500_000, cachedReadTokens: 500_000, cachedWriteTokens: 500_000, outputTokens: 1000 },
@@ -832,6 +897,14 @@ try {
 		assert.equal(doneMsg.usage.totalTokens, 154556);
 		assert.ok(doneMsg.usage.input + doneMsg.usage.cacheRead <= 154556);
 		assert.equal(isContextOverflow(doneMsg, model.contextWindow), false);
+		const usageRecords = mock5.events.filter((e) => e.kind === "appendUsage");
+		assert.equal(usageRecords.length, 1);
+		assert.equal(usageRecords[0].record.kind, "agy_rounds");
+		assert.equal(usageRecords[0].record.provider, "agy");
+		assert.equal(usageRecords[0].record.model, model.id);
+		assert.equal(doneMsg.usage.input + usageRecords[0].record.usage.input, 169175);
+		assert.equal(doneMsg.usage.cacheRead + usageRecords[0].record.usage.cacheRead, 3401021);
+		assert.equal(usageRecords[0].record.usage.output, 0);
 		// Verify --disable-telemetry was passed to agy acp spawns
 		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
@@ -878,6 +951,74 @@ try {
 		assert.ok(logText.includes("prompt:sess-2:handoff"));
 		await mock6.handlers.get("session_shutdown")?.();
 		console.log("TEST_6_STALE_SESSION_RECOVERY_OK");
+	}
+
+	// =========================================================================
+	// TEST 7: /agy-usage command & formatting
+	// =========================================================================
+	{
+		const now = Date.parse("2026-12-06T07:50:00Z");
+		const formatted = indexMod.formatAgyUsage(
+			{
+				status: "SUCCESS",
+				command: {
+					name: "usage",
+					data: {
+						groups: [
+							{
+								name: "Gemini Models",
+								buckets: [
+									{ window: "weekly", remaining_fraction: 0.9853, reset_time: "2026-12-13T05:39:40Z" },
+									{ window: "5h", remaining_fraction: 0.9613, reset_time: "2026-12-06T10:39:40Z" },
+								],
+							},
+							{
+								name: "Claude and GPT models",
+								buckets: [
+									{ window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+								],
+							},
+						],
+					},
+				},
+			},
+			now,
+		);
+		assert.ok(formatted.includes("Antigravity Usage"));
+		assert.ok(formatted.indexOf("5-hour") < formatted.indexOf("Weekly"));
+		assert.ok(formatted.includes("96% (resets in 2h 50m)"));
+		assert.ok(formatted.includes("99% (resets in 6d 21h)"));
+		assert.ok(formatted.includes("100%") && !formatted.includes("1970"));
+		assert.throws(() => indexMod.formatAgyUsage({ status: "ERROR", error: "boom" }), /boom/);
+
+		const mock7 = createMockPi();
+		indexMod.default(mock7.pi);
+		const cmd = mock7.commands.get("agy-usage");
+		assert.ok(cmd && typeof cmd.handler === "function");
+
+		process.env.FAKE_USAGE_MODE = "ok";
+		const notices = [];
+		await cmd.handler("", {
+			cwd: tmpDir,
+			hasUI: true,
+			ui: { notify: (msg, type) => notices.push({ msg, type }) },
+		});
+		assert.equal(notices.length, 2);
+		assert.equal(notices[0].type, "info");
+		assert.equal(notices[1].type, "info");
+		assert.ok(notices[1].msg.includes("Gemini Models"));
+		assert.ok(notices[1].msg.includes("Claude and GPT models"));
+
+		process.env.FAKE_USAGE_MODE = "fail";
+		const errNotices = [];
+		await cmd.handler("", {
+			cwd: tmpDir,
+			hasUI: true,
+			ui: { notify: (msg, type) => errNotices.push({ msg, type }) },
+		});
+		assert.equal(errNotices[errNotices.length - 1].type, "error");
+		assert.ok(errNotices[errNotices.length - 1].msg.includes("not authenticated"));
+		console.log("TEST_7_AGY_USAGE_COMMAND_OK");
 	}
 } finally {
 	process.chdir(prevCwd);
