@@ -89,6 +89,8 @@ export class McpBridge {
 		if (this.server) return;
 		if (this.listening) return this.listening;
 		const server = http.createServer((req, res) => {
+			req.on("error", () => {});
+			res.on("error", () => {});
 			void this.handleHttp(req, res).catch(() => {
 				if (!res.writableEnded && !res.destroyed) {
 					if (!res.headersSent) res.writeHead(500);
@@ -100,6 +102,7 @@ export class McpBridge {
 			server.once("error", reject);
 			server.listen(0, "127.0.0.1", () => {
 				server.off("error", reject);
+				server.on("error", () => {});
 				resolve();
 			});
 		}).then(
