@@ -369,6 +369,20 @@ rl.on("line", async (line) => {
 			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reply from " + sid } } },
 		});
 		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
+	} else if (msg.method === "session/prompt" && mode === "summary_32002") {
+		const sid = msg.params.sessionId;
+		const promptText = (msg.params.prompt || []).map((b) => b.text || "").join("\\n");
+		if (sid === "sess-2") {
+			send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "Session not found: sess-2" } });
+			return;
+		}
+		fs.appendFileSync(countFile, "summary_prompt:" + sid + ":" + (promptText.includes("<pi_conversation_history>") ? "handoff" : "direct") + "\\n");
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Chat on " + sid } } },
+		});
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
 	} else if (msg.method === "session/prompt" && mode === "cancelled_usage") {
 		const sid = msg.params.sessionId;
 		send({
@@ -988,6 +1002,47 @@ try {
 		assert.ok(logText.includes("prompt:sess-1:direct"));
 		assert.ok(logText.includes("prompt:sess-2:handoff"));
 		await mock6.handlers.get("session_shutdown")?.();
+
+		// Summary call (-32002 on sess-2) must NOT invalidate main chat's healthy syncState (sess-1)
+		process.env.FAKE_AGY_MODE = "summary_32002";
+		const mock6b = createMockPi();
+		indexMod.default(mock6b.pi);
+		const cfg6b = mock6b.getProvider().config;
+		await mock6b.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-6b", getBranch: () => [], getEntries: () => [] },
+		});
+		const mc = cfg6b.models[0];
+		const cu1 = { role: "user", content: "Main turn 1", timestamp: 1000 };
+		let ca1 = null;
+		for await (const ev of cfg6b.streamSimple(mc, { messages: [cu1] })) {
+			if (ev.type === "error") throw new Error("main1 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") ca1 = ev.message;
+		}
+		assert.equal(ca1.content[0].text, "Chat on sess-1");
+
+		// Isolated /compact summary fails with -32002 on sess-2
+		const sumSys = { role: "system", content: "You are a context summarization assistant.", timestamp: 1500 };
+		let sumErr = null;
+		for await (const ev of cfg6b.streamSimple(mc, {
+			messages: [sumSys, { role: "user", content: "Summarize", timestamp: 1501 }],
+		})) {
+			if (ev.type === "error") sumErr = ev;
+		}
+		assert.ok(sumErr && sumErr.error.errorMessage.includes("-32002"));
+
+		// Next main chat turn must stay on sess-1 directly (no handoff / no sess-3)
+		const cu2 = { role: "user", content: "Main turn 2", timestamp: 2000 };
+		let ca2 = null;
+		for await (const ev of cfg6b.streamSimple(mc, { messages: [cu1, ca1, cu2] })) {
+			if (ev.type === "error") throw new Error("main2 error: " + ev.error?.errorMessage);
+			if (ev.type === "done") ca2 = ev.message;
+		}
+		assert.equal(ca2.content[0].text, "Chat on sess-1");
+		const sumLogs = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("summary_prompt:"));
+		assert.deepEqual(sumLogs, ["summary_prompt:sess-1:direct", "summary_prompt:sess-1:direct"]);
+		await mock6b.handlers.get("session_shutdown")?.();
 		console.log("TEST_6_STALE_SESSION_RECOVERY_OK");
 	}
 

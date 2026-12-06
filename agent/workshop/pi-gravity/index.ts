@@ -1138,7 +1138,7 @@ export default function (pi: ExtensionAPI) {
 			} catch (err: any) {
 				if (err?.code === ACP_NOT_FOUND_CODE && sessionId) {
 					sessionConfigs.delete(sessionId);
-					syncState = undefined;
+					if (syncState?.sessionId === sessionId) syncState = undefined;
 				}
 				const errTurn = turn;
 				const errStream = errTurn ? errTurn.stream : stream;
