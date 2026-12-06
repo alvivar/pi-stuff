@@ -1110,10 +1110,10 @@ export default function (pi: ExtensionAPI) {
 									usage: fullUsage,
 								});
 							} catch (err: any) {
-								if (activeCtx?.hasUI) {
-									const msg = err instanceof Error ? err.message : String(err);
-									activeCtx.ui.notify(`Failed to record cancelled agy usage: ${msg}`, "warning");
-								}
+								const msg = err instanceof Error ? err.message : String(err);
+								const warning = `Failed to record cancelled agy usage: ${msg}`;
+								if (activeCtx?.hasUI) activeCtx.ui.notify(warning, "warning");
+								else process.stderr.write(`[pi-gravity] ${warning}\n`);
 							}
 						}
 					}

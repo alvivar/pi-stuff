@@ -1048,6 +1048,38 @@ try {
 		assert.equal(warnNotices[0].type, "warning");
 		assert.ok(warnNotices[0].msg.includes("usage write failed"));
 		await mock5d.handlers.get("session_shutdown")?.();
+
+		// Headless mode (hasUI: false) surfaces the same warning to stderr without touching stdout
+		const mock5e = createMockPi({ throwOnAppendUsage: true });
+		indexMod.default(mock5e.pi);
+		const cfg5e = mock5e.getProvider().config;
+		await mock5e.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-5e", getBranch: () => [], getEntries: () => [] },
+		});
+		const stderrChunks = [];
+		const origStderrWrite = process.stderr.write.bind(process.stderr);
+		process.stderr.write = (chunk) => {
+			stderrChunks.push(String(chunk));
+			return true;
+		};
+		try {
+			for await (const ev of cfg5e.streamSimple(cfg5e.models[0], {
+				messages: [sys5c, { role: "user", content: "Headless pause fail", timestamp: Date.now() }],
+			})) {
+				if (ev.type === "error") throw new Error("stream5e error: " + ev.error?.errorMessage);
+			}
+			await mock5e.handlers.get("agent_end")?.();
+			const deadline5e = Date.now() + 2000;
+			while (Date.now() < deadline5e && !stderrChunks.some((c) => c.includes("usage write failed"))) {
+				await new Promise((r) => setTimeout(r, 20));
+			}
+		} finally {
+			process.stderr.write = origStderrWrite;
+		}
+		assert.ok(stderrChunks.some((c) => c.includes("[pi-gravity] Failed to record cancelled agy usage: usage write failed")));
+		await mock5e.handlers.get("session_shutdown")?.();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
 	}
 
