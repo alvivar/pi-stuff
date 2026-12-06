@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 — Unreleased
+
+- Require Pi `>= 1.8.0` (`@earendil-works/pi-coding-agent`), which provides `pi.appendUsage()`.
+- New `/agy-usage` command: runs `agy usage --json` in the background and prints the remaining Antigravity 5-hour and weekly quota bars with reset timers, without spending tokens or starting a conversation. Missing fractions read as 0%; invalid ones show `unavailable`.
+- Exact token accounting for internal `agy` rounds: on multi-round turns the assistant message keeps usage aligned with `usage_update.used`, so Pi's context meter and overflow check are not inflated, and the remaining cumulative prompt delta is recorded via `pi.appendUsage()` so footer and `/session` totals stay exact.
+- Turns cancelled while paused on a bridged Pi tool now record their ACP-reported usage via `pi.appendUsage()` without touching the context meter; if recording fails, a warning is shown (or written to stderr in headless mode).
+- Telemetry is disabled on every `agy acp` subprocess (`--disable-telemetry`).
+- Recover from lost ACP sessions (`-32002`, e.g. after `agy conversations clean`): if a resumed `agy` session is gone when the model and thinking level are applied, a fresh session is started with the active branch's history and the turn continues. If it is lost during `session/prompt`, the prompt is not retried: the turn reports the error and the next attempt starts a fresh session.
+- A failed isolated `/compact` or `/tree` summary call no longer resets the chat's sync state.
+- MCP bridge: HTTP request/response errors are handled instead of escaping unhandled; listener errors are no longer silently swallowed.
+- README: states up front that context carries over when switching between `agy/*` and other Pi models in both directions.
+
 ## 0.1.1 — 2026-12-01
 
 - Declare `@earendil-works/pi-ai`, `pi-coding-agent` and `pi-tui` as `peerDependencies`.
