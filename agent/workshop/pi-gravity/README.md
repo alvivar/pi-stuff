@@ -31,7 +31,7 @@ Select any `agy/*` model reported for your account via `/model`, or run `/agy-us
 
 ### Configuration
 
-- `AGY_BIN` *(optional)*: explicit path to the `agy` binary if it is not on `PATH` or in the default install location.
+- `AGY_BIN` _(optional)_: explicit path to the `agy` binary if it is not on `PATH` or in the default install location.
 - Telemetry is disabled by default on all `agy acp` subprocesses (`--disable-telemetry`).
 
 ---
@@ -41,6 +41,7 @@ Select any `agy/*` model reported for your account via `/model`, or run `/agy-us
 `agy acp` is a stateful agent protocol, whereas Pi's standard providers are stateless. `pi-gravity` bridges both models so Pi stays your primary interface:
 
 ### 1. Synchronized Context & Model Switching
+
 You can start a conversation with `agy/*`, switch to any other Pi model mid-session, and come back — the context carries over in both directions.
 
 Pi remains the source of truth for the conversation tree. After each `agy` turn, `pi-gravity` stores a lightweight watermark (`sessionId`, message count, and prefix hash) in a `pi-gravity-sync` entry on the current Pi branch:
@@ -51,10 +52,12 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **`/resume`, `/tree`, `/fork`:** resuming a Pi session lazily reconnects to the matching `agy` session via `session/resume`. Rolling back in `/tree`, forking, recovering from an interrupted turn, losing a cached ACP session (`-32002`), or changing `cwd` automatically starts a fresh `agy` session with the active branch's history.
 
 ### 2. Combined Tools (`agy` Native + Pi Extensions)
+
 - **Coding & terminal tools:** `agy` runs its own file, search, web, and shell tools internally, launched with `--dangerously-skip-permissions --disable-telemetry` to match Pi's permissionless workflow with telemetry off. Live progress renders in a themed `@earendil-works/pi-tui` widget above Pi's editor, and finished internal actions flush chronologically into compact collapsible action cards (`Ctrl+O` to expand command outputs and durations) right above each bridged tool call and final reply.
 - **Pi extension tools (`pi-link`, `codemode`, MCP servers, etc.):** any active non-core Pi tool (everything except `read`, `write`, `edit`, `bash`) is automatically exposed to `agy` through an ephemeral, loopback-only Streamable HTTP MCP server (`127.0.0.1` with a per-process random bearer token). When `agy` invokes one, `pi-gravity` pauses the MCP call, emits a native Pi `toolCall`, lets Pi execute it with your real session identity, hooks, and UI, and feeds the `toolResult` back into the same `agy` turn.
 
 ### 3. Compaction, Usage & Quota
+
 - `agy`'s live window occupancy (`usage_update.used`) is reported to Pi's context meter, so auto-compaction in `agy` lowers Pi's meter automatically instead of triggering duplicate compaction.
 - On multi-round turns where `agy`'s cumulative prompt tokens exceed current window occupancy, `pi-gravity` aligns the assistant message's prompt buckets with `usage_update.used` (so Pi's overflow detector never misfires) and records the remaining multi-round delta via Pi's `pi.appendUsage()` so footer and `/session` token totals stay exact.
 - Pi's `/compact` and `/tree` branch summaries run as isolated one-off summary calls (Pi extension tools are omitted, the prompt instructs `agy` not to invoke its native tools on a best-effort basis, the temporary ACP session is closed immediately, and sync state is untouched). On the next chat turn, `agy` starts a fresh session seeded with Pi's pinned summary.
@@ -64,7 +67,7 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 
 ## Current Trade-offs
 
-- **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run by `agy` are not intercepted by Pi extensions (bridged Pi extension tools *do* run through Pi's full tool lifecycle).
+- **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run by `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
 - **Pi's system prompt and `<available_skills>` are not injected yet:** `agy` uses its own system prompt and skills. CLI-based Pi skills (like `pi-dock`) can still be invoked by `agy`'s shell once referenced or registered under `~/.gemini/config/skills/`.
 - **Single active turn per Pi process:** concurrent `agy` streams in one Pi process are not supported.
 - **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows in its catalog, so `refreshModels` pairs live model IDs with prefix-based window defaults (`1M` default/Gemini, `200K` Claude, `128K` GPT) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
@@ -73,13 +76,13 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 
 ## File Map
 
-| File | Responsibility |
-| --- | --- |
-| [`index.ts`](./index.ts) | Pi provider registration, ACP lifecycle, streaming, widget, and MCP ↔ `toolUse` continuation loop |
-| [`acp-client.ts`](./acp-client.ts) | Minimal stdio NDJSON JSON-RPC 2.0 client for `agy acp` |
+| File                                   | Responsibility                                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [`index.ts`](./index.ts)               | Pi provider registration, ACP lifecycle, streaming, widget, and MCP ↔ `toolUse` continuation loop                |
+| [`acp-client.ts`](./acp-client.ts)     | Minimal stdio NDJSON JSON-RPC 2.0 client for `agy acp`                                                           |
 | [`context-sync.ts`](./context-sync.ts) | Pure watermark hashing, branch/session isolation, cross-model handoff formatting, and compaction-summary pinning |
-| [`mcp-bridge.ts`](./mcp-bridge.ts) | Ephemeral localhost Streamable HTTP MCP server bridging Pi extension tools into `agy` |
-| [`tool-ui.ts`](./tool-ui.ts) | Rich ACP tool metadata extraction, live themed TUI widget, and collapsible `EntryRenderer` card |
+| [`mcp-bridge.ts`](./mcp-bridge.ts)     | Ephemeral localhost Streamable HTTP MCP server bridging Pi extension tools into `agy`                            |
+| [`tool-ui.ts`](./tool-ui.ts)           | Rich ACP tool metadata extraction, live themed TUI widget, and collapsible `EntryRenderer` card                  |
 
 ---
 
