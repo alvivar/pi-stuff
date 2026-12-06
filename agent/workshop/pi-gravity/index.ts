@@ -352,12 +352,18 @@ export function formatAgyUsage(payload: any, nowMs = Date.now()): string {
 		const buckets = Array.isArray(group?.buckets) ? [...group.buckets].sort((a, b) => bucketOrder(a) - bucketOrder(b)) : [];
 		const labelWidth = buckets.reduce((max, b) => Math.max(max, bucketLabel(b).length), 6);
 		for (const bucket of buckets) {
-			const frac = typeof bucket?.remaining_fraction === "number" ? bucket.remaining_fraction : 0;
-			const pct = Math.round(Math.max(0, Math.min(1, frac)) * 100);
 			const label = bucketLabel(bucket).padEnd(labelWidth);
+			const reset = formatResetDuration(bucket?.reset_time, nowMs);
+			const rawFrac = bucket?.remaining_fraction;
+			// Go omitempty omits 0.0; distinguish that from a present non-numeric/non-finite value.
+			if (rawFrac !== undefined && (typeof rawFrac !== "number" || !Number.isFinite(rawFrac))) {
+				lines.push(`    ${label}  unavailable${reset}`);
+				continue;
+			}
+			const frac = rawFrac ?? 0;
+			const pct = Math.round(Math.max(0, Math.min(1, frac)) * 100);
 			const bar = formatUsageBar(frac);
 			const pctText = `${pct}%`.padStart(4);
-			const reset = formatResetDuration(bucket?.reset_time, nowMs);
 			lines.push(`    ${label}  ${bar} ${pctText}${reset}`);
 		}
 	}
@@ -1098,6 +1104,15 @@ export default function (pi: ExtensionAPI) {
 				const { usage, extraUsage } = splitAgyUsage(res?.usage, turn.contextUsed);
 				finalOutput.usage = usage;
 
+				if (extraUsage) {
+					pi.appendUsage({
+						kind: USAGE_KIND,
+						provider: PROVIDER_NAME,
+						model: model.id,
+						usage: extraUsage,
+					});
+				}
+
 				const aborted = turn.signal?.aborted ?? false;
 				const stopReason = aborted ? "aborted" : mapStopReason(res?.stopReason);
 				finalOutput.stopReason = stopReason;
@@ -1111,15 +1126,6 @@ export default function (pi: ExtensionAPI) {
 
 				clearWidget();
 				flushTurnActions(turn, finalOutput.timestamp);
-
-				if (extraUsage) {
-					pi.appendUsage({
-						kind: USAGE_KIND,
-						provider: PROVIDER_NAME,
-						model: model.id,
-						usage: extraUsage,
-					});
-				}
 
 				const piSessionId = activeCtx?.sessionManager.getSessionId();
 				if (!isSummaryCall && piSessionId) {

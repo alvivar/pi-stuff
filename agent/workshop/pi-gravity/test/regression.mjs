@@ -369,6 +369,18 @@ rl.on("line", async (line) => {
 			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reply from " + sid } } },
 		});
 		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
+	} else if (msg.method === "session/prompt" && mode === "cancelled_usage") {
+		const sid = msg.params.sessionId;
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 100, size: 1048576 } },
+		});
+		send({
+			jsonrpc: "2.0",
+			id: msg.id,
+			result: { stopReason: "cancelled", usage: { inputTokens: 1000, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0 } },
+		});
 	} else if (msg.method === "session/cancel") {
 		fs.appendFileSync(countFile, "session/cancel:" + mode + "\\n");
 	} else if (msg.method === "session/prompt" && mode === "cumulative_usage") {
@@ -909,6 +921,32 @@ try {
 		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
 		await mock5.handlers.get("session_shutdown")?.();
+
+		// Cancelled turn that still returns ACP usage must preserve multi-round delta via pi.appendUsage
+		process.env.FAKE_AGY_MODE = "cancelled_usage";
+		const mock5b = createMockPi();
+		indexMod.default(mock5b.pi);
+		const cfg5b = mock5b.getProvider().config;
+		await mock5b.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-5b", getBranch: () => [], getEntries: () => [] },
+		});
+		const model5b = cfg5b.models[0];
+		let cancelEv = null;
+		for await (const ev of cfg5b.streamSimple(model5b, {
+			messages: [{ role: "user", content: "Cancel me", timestamp: Date.now() }],
+		})) {
+			if (ev.type === "error") cancelEv = ev;
+		}
+		assert.ok(cancelEv && cancelEv.reason === "aborted");
+		assert.equal(cancelEv.error.usage.input, 100);
+		assert.equal(cancelEv.error.usage.output, 20);
+		const cancelUsageRecords = mock5b.events.filter((e) => e.kind === "appendUsage");
+		assert.equal(cancelUsageRecords.length, 1);
+		assert.equal(cancelUsageRecords[0].record.usage.input, 900);
+		assert.equal(cancelUsageRecords[0].record.usage.output, 0);
+		await mock5b.handlers.get("session_shutdown")?.();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
 	}
 
@@ -989,6 +1027,29 @@ try {
 		assert.ok(formatted.includes("96% (resets in 2h 50m)"));
 		assert.ok(formatted.includes("99% (resets in 6d 21h)"));
 		assert.ok(formatted.includes("100%") && !formatted.includes("1970"));
+		const edgeFormatted = indexMod.formatAgyUsage(
+			{
+				status: "SUCCESS",
+				command: {
+					name: "usage",
+					data: {
+						groups: [
+							{
+								name: "Edge Models",
+								buckets: [
+									{ window: "5h", remaining_fraction: "unknown", reset_time: "2026-12-06T10:39:40Z" },
+									{ window: "weekly" },
+								],
+							},
+						],
+					},
+				},
+			},
+			now,
+		);
+		assert.ok(edgeFormatted.includes("5-hour  unavailable (resets in 2h 50m)"));
+		assert.ok(!edgeFormatted.includes("5-hour  ░░░░"));
+		assert.ok(edgeFormatted.includes("Weekly  ░░░░░░░░░░░░░░░░░░░░   0%"));
 		assert.throws(() => indexMod.formatAgyUsage({ status: "ERROR", error: "boom" }), /boom/);
 
 		const mock7 = createMockPi();
