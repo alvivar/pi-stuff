@@ -469,6 +469,13 @@ rl.on("line", async (line) => {
 				},
 			},
 		});
+		if (mode === "mcp_cancel_usage") {
+			send({
+				jsonrpc: "2.0",
+				method: "session/update",
+				params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 100, size: 1048576 } },
+			});
+		}
 		await new Promise((r) => setTimeout(r, 25));
 
 		let mcpRes;
@@ -555,6 +562,9 @@ function createMockPi(opts = {}) {
 			events.push({ kind: "appendEntry", customType, data, at: Date.now() });
 		},
 		appendUsage(record) {
+			if (opts.throwOnAppendUsage) {
+				throw new Error("usage write failed");
+			}
 			events.push({ kind: "appendUsage", record, at: Date.now() });
 		},
 	};
@@ -1012,6 +1022,32 @@ try {
 		assert.equal(pausedUsageRecords[0].record.usage.cacheRead, 300);
 		assert.equal(pausedUsageRecords[0].record.usage.totalTokens, 1320);
 		await mock5c.handlers.get("session_shutdown")?.();
+
+		// If appendUsage throws during paused cancel, surface a warning notification instead of dropping it silently
+		const mock5d = createMockPi({ throwOnAppendUsage: true });
+		indexMod.default(mock5d.pi);
+		const cfg5d = mock5d.getProvider().config;
+		const warnNotices = [];
+		await mock5d.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: true,
+			ui: { setWidget() {}, notify: (msg, type) => warnNotices.push({ msg, type }) },
+			sessionManager: { getSessionId: () => "pi-sess-5d", getBranch: () => [], getEntries: () => [] },
+		});
+		for await (const ev of cfg5d.streamSimple(cfg5d.models[0], {
+			messages: [sys5c, { role: "user", content: "Pause and fail usage write", timestamp: Date.now() }],
+		})) {
+			if (ev.type === "error") throw new Error("stream5d error: " + ev.error?.errorMessage);
+		}
+		await mock5d.handlers.get("agent_end")?.();
+		const deadline5d = Date.now() + 2000;
+		while (Date.now() < deadline5d && warnNotices.length === 0) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		assert.equal(warnNotices.length, 1);
+		assert.equal(warnNotices[0].type, "warning");
+		assert.ok(warnNotices[0].msg.includes("usage write failed"));
+		await mock5d.handlers.get("session_shutdown")?.();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
 	}
 

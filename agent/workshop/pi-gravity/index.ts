@@ -1102,12 +1102,19 @@ export default function (pi: ExtensionAPI) {
 					if (!shuttingDown && res?.usage) {
 						const fullUsage = splitAgyUsage(res.usage).usage;
 						if (fullUsage.input + fullUsage.output + fullUsage.cacheRead + fullUsage.cacheWrite > 0) {
-							pi.appendUsage({
-								kind: USAGE_KIND,
-								provider: PROVIDER_NAME,
-								model: model.id,
-								usage: fullUsage,
-							});
+							try {
+								pi.appendUsage({
+									kind: USAGE_KIND,
+									provider: PROVIDER_NAME,
+									model: model.id,
+									usage: fullUsage,
+								});
+							} catch (err: any) {
+								if (activeCtx?.hasUI) {
+									const msg = err instanceof Error ? err.message : String(err);
+									activeCtx.ui.notify(`Failed to record cancelled agy usage: ${msg}`, "warning");
+								}
+							}
 						}
 					}
 					return;
