@@ -29,6 +29,22 @@ export function resolveAgyBinary(): string {
 	return process.platform === "win32" ? "agy.exe" : "agy";
 }
 
+// Setup can wait on either ACP or a Pi callback. Do not start the operation after cancellation.
+export async function waitForSetup<T>(signal: AbortSignal | undefined, run: () => T | Promise<T>): Promise<T> {
+	if (!signal) return run();
+	if (signal.aborted) throw new Error("Request was aborted");
+	let onAbort!: () => void;
+	try {
+		return await new Promise<T>((resolve, reject) => {
+			onAbort = () => reject(new Error("Request was aborted"));
+			signal.addEventListener("abort", onAbort, { once: true });
+			Promise.resolve(run()).then(resolve, reject);
+		});
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
+}
+
 export class AcpClient {
 	private proc: ChildProcess | undefined;
 	private buffer = "";
@@ -54,7 +70,7 @@ export class AcpClient {
 		return !!this.proc && !this.closed;
 	}
 
-	async start(): Promise<void> {
+	async start(signal?: AbortSignal): Promise<void> {
 		const proc = spawn(this.bin, this.args, {
 			cwd: this.cwd,
 			stdio: ["pipe", "pipe", "pipe"],
@@ -88,16 +104,18 @@ export class AcpClient {
 			// agy executes its own local tools rather than delegating FS/terminal calls to the client.
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
 			clientInfo: { name: "pi-gravity", version: CLIENT_VERSION },
-		});
+		}, signal);
 	}
 
-	request<T = any>(method: string, params: any): Promise<T> {
+	request<T = any>(method: string, params: any, signal?: AbortSignal): Promise<T> {
 		if (!this.proc || this.closed) return Promise.reject(new Error("agy acp is not running"));
 		const id = this.nextId++;
-		return new Promise<T>((resolve, reject) => {
+		const send = () => new Promise<T>((resolve, reject) => {
 			this.pending.set(id, { resolve, reject, method });
 			this.write({ jsonrpc: "2.0", id, method, params });
 		});
+		if (!signal) return send();
+		return waitForSetup(signal, send).finally(() => this.pending.delete(id));
 	}
 
 	notify(method: string, params: any): void {

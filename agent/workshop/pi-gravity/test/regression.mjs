@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -255,6 +256,7 @@ let mcpServerUrl = null;
 let mcpAuth = null;
 let sessionSeq = 0;
 let staleTriggered = false;
+let setupHeld = false;
 
 async function callMcpTool(name, args) {
 	const initRes = await fetch(mcpServerUrl, {
@@ -274,6 +276,21 @@ async function callMcpTool(name, args) {
 rl.on("line", async (line) => {
 	if (!line.trim()) return;
 	const msg = JSON.parse(line);
+	if (mode === "hold:" + msg.method && !setupHeld) {
+		setupHeld = true;
+		if (msg.method === "initialize") {
+			fs.writeFileSync(path.join(process.cwd(), "held-startup.pid"), String(process.pid));
+			// Bound the fixture's lifetime even if a regressed client never kills it.
+			setTimeout(() => process.exit(1), 10_000).unref();
+		}
+		fs.appendFileSync(countFile, mode + "\\n");
+		return;
+	}
+	if (mode.startsWith("hold:") && msg.method === "session/prompt") {
+		fs.appendFileSync(countFile, "prompt:" + mode + "\\n");
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+		return;
+	}
 	if (msg.method === "initialize") {
 		fs.appendFileSync(countFile, "clientVersion:" + (msg.params?.clientInfo?.version ?? "") + "\\n");
 		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
@@ -1677,6 +1694,62 @@ try {
 		assert.deepEqual([...preparation.fileOps.written], ["src/c.ts"]);
 		console.log("TEST_8_COMPACTION_FILE_OPS_OK");
 	}
+
+	// TEST 9: Aborting setup must not require a reply from ACP or the onPayload hook.
+	for (const stage of ["initialize", "session/new", "session/set_config_option", "onPayload"]) {
+		const mode = `hold:${stage}`;
+		process.env.FAKE_AGY_MODE = mode;
+		const mock = createMockPi();
+		indexMod.default(mock.pi);
+		const cfg = mock.getProvider().config;
+		const model = cfg.models[1]; // Different from the fixture's initial model: exercises set_config_option.
+		const context = { messages: [{ role: "user", content: "Hello", timestamp: 1 }] };
+		await mock.handlers.get("session_start")({}, {
+			cwd: tmpDir, hasUI: false,
+			sessionManager: { getSessionId: () => "pi-setup", getBranch: () => [], getEntries: () => [] },
+		});
+		const ctrl = new AbortController();
+		let releasePayload;
+		let timer;
+		try {
+			const stream = cfg.streamSimple(model, context, {
+				signal: ctrl.signal,
+				onPayload: stage === "onPayload" ? () => {
+					fs.appendFileSync(spawnCountFile, mode + "\n");
+					return new Promise((resolve) => { releasePayload = resolve; });
+				} : undefined,
+			});
+			await waitForLog(mode);
+			process.env.FAKE_AGY_MODE = "hold:recovery";
+			ctrl.abort();
+			const deadline = new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`Stalled after abort during ${stage}`)), 2000);
+			});
+			const { value: terminal } = await Promise.race([stream[Symbol.asyncIterator]().next(), deadline]);
+			assert.equal(terminal.type, "error");
+			assert.equal(terminal.reason, "aborted");
+			assert.equal(terminal.error.stopReason, "aborted");
+			assert.equal(terminal.error.errorMessage, "Request was aborted");
+			releasePayload?.(); // A late hook result must not send the aborted turn to ACP.
+
+			const live = new AbortController();
+			const next = await Promise.race([cfg.streamSimple(model, context, { signal: live.signal }).result(), deadline]);
+			assert.equal(next.stopReason, "stop");
+			assert.equal(getEventListeners(live.signal, "abort").length, 0);
+			if (stage === "onPayload") {
+				assert.equal(readLogLines().filter((line) => line === "prompt:" + mode).length, 1);
+			}
+			if (stage === "initialize") {
+				assert.ok(readLogLines().includes("prompt:hold:recovery"));
+				const pid = Number(fs.readFileSync(path.join(tmpDir, "held-startup.pid"), "utf8"));
+				assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "Stalled startup process survived abort");
+			}
+		} finally {
+			clearTimeout(timer);
+			await mock.handlers.get("session_shutdown")();
+		}
+	}
+	console.log("TEST_9_ABORT_SETUP_OK");
 } finally {
 	process.chdir(prevCwd);
 	try {
