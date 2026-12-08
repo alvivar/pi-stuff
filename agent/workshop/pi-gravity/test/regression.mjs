@@ -1535,11 +1535,28 @@ try {
 		assert.equal(exactTools[0].filePath, "project  v2/main.ts");
 		assert.equal(exactTools[1].filePath, "notes/revision:2026");
 
-		// POSIX exact path preservation (literal backslashes, trailing spaces, relative vs session cwd) + Windows normalization
+		// POSIX exact path preservation (literal backslashes and trailing spaces) + Windows normalization
 		assert.equal(toolUi.normalizeFilePath("/repo/notes/a\\b", "/repo", path.posix), "notes/a\\b");
 		assert.equal(toolUi.normalizeFilePath("/repo/notes/name ", "/repo", path.posix), "notes/name ");
-		assert.equal(toolUi.normalizeFilePath("src/notes.ts", "/repo", path.posix), "src/notes.ts");
 		assert.equal(toolUi.normalizeFilePath("/C:/repo/src/a.ts", "C:\\repo", path.win32), "src/a.ts");
+
+		// Relative path when process.cwd() is a subdirectory of session cwd must resolve against session cwd for both filePath and target
+		const parentCwd = path.dirname(process.cwd());
+		const relTools = [];
+		toolUi.upsertAcpToolRecord(
+			relTools,
+			{
+				toolCallId: "t-rel",
+				name: "read_file",
+				kind: "read",
+				status: "completed",
+				rawInput: { Path: "src/notes.ts", StartLine: 5, EndLine: 15 },
+			},
+			parentCwd,
+			new Map(),
+		);
+		assert.equal(relTools[0].filePath, "src/notes.ts");
+		assert.equal(relTools[0].target, "src/notes.ts:5-15");
 
 		// End-to-end persistence check: partial ACP updates retain filePath, failed 64 KiB read drops filePath before appendEntry
 		process.env.FAKE_AGY_MODE = "action_persistence";
@@ -1565,7 +1582,8 @@ try {
 		const partialRec = persistedTools.find((t) => t.id === "partial1");
 		const bigFailRec = persistedTools.find((t) => t.id === "bigfail1");
 		assert.equal(partialRec?.filePath, "src/notes.ts", "Partial ACP update must preserve filePath until completion");
-		assert.equal(bigFailRec?.filePath, undefined, "Failed tool must omit filePath when persisted");
+		assert.ok(bigFailRec && bigFailRec.status === "failed", "Failed tool record must still be persisted for the error card");
+		assert.equal(bigFailRec.filePath, undefined, "Failed tool must omit filePath when persisted");
 		assert.ok(JSON.stringify(persistedActions[0].data).length < 2048, "Persisted actions entry must stay bounded");
 		await mock8p.handlers.get("session_shutdown")?.();
 

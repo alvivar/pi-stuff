@@ -33,17 +33,6 @@ const MAX_PREVIEW_LINES = 6;
 const MAX_PREVIEW_CHARS = 400;
 const MAX_TARGET_CHARS = 200;
 
-function normalizePath(rawPath: string, cwd: string): string {
-	// agy on Windows sometimes prefixes absolute paths with a leading slash ("/C:/...").
-	let p = rawPath.trim();
-	if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1);
-	const rel = path.relative(cwd, p);
-	if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
-		return rel.replace(/\\/g, "/");
-	}
-	return p.replace(/\\/g, "/");
-}
-
 /**
  * Normalize a file path for exact machine-readable tracking (`AgyToolRecord.filePath`):
  * resolves relative paths against the session `cwd` (never `process.cwd()`), preserves POSIX
@@ -128,15 +117,14 @@ function extractTargetInfo(u: any, cwd: string): { target?: string; filePath?: s
 		undefined;
 	if (rawPath) {
 		const filePath = normalizeFilePath(rawPath, cwd);
-		const displayBase = normalizePath(rawPath, cwd);
 		const start = typeof input?.StartLine === "number" ? input.StartLine : undefined;
 		const end = typeof input?.EndLine === "number" ? input.EndLine : undefined;
 		const display =
 			start !== undefined && end !== undefined
-				? `${displayBase}:${start}-${end}`
+				? `${filePath}:${start}-${end}`
 				: start !== undefined
-					? `${displayBase}:${start}`
-					: displayBase;
+					? `${filePath}:${start}`
+					: filePath;
 		return {
 			...(display ? { target: clipInline(display) } : {}),
 			...(filePath ? { filePath } : {}),
@@ -158,7 +146,7 @@ function extractTargetInfo(u: any, cwd: string): { target?: string; filePath?: s
 function formatDisplayTitle(rawTitle: unknown, cwd: string): string | undefined {
 	if (typeof rawTitle !== "string" || !rawTitle.trim()) return undefined;
 	const cleaned = rawTitle.replace(/^File\s+/, "").replace(/^Run\s+/, "");
-	return /^(\/?[A-Za-z]:[\\/]|\/)/.test(cleaned) ? clipInline(normalizePath(cleaned, cwd)) : clipInline(cleaned);
+	return /^(\/?[A-Za-z]:[\\/]|\/)/.test(cleaned) ? clipInline(normalizeFilePath(cleaned.trim(), cwd)) : clipInline(cleaned);
 }
 
 function extractOutputPreview(u: any): string | undefined {
