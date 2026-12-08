@@ -402,8 +402,24 @@ rl.on("line", async (line) => {
 			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Chat on " + sid } } },
 		});
 		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
-	} else if (msg.method === "session/prompt" && mode === "cancelled_usage") {
+	} else if (msg.method === "session/prompt" && (mode === "cancelled_usage" || mode === "usage_write_failure")) {
 		const sid = msg.params.sessionId;
+		send({
+			jsonrpc: "2.0", method: "session/update",
+			params: { sessionId: sid, update: {
+				sessionUpdate: "tool_call", toolCallId: "saved", name: "write_file", status: "completed",
+				rawInput: { Path: path.join(process.cwd(), "src", "saved.ts") },
+			} },
+		});
+		if (mode === "cancelled_usage") {
+			send({
+				jsonrpc: "2.0", method: "session/update",
+				params: { sessionId: sid, update: {
+					sessionUpdate: "tool_call", toolCallId: "pending", name: "write_file", status: "in_progress",
+					rawInput: { Path: path.join(process.cwd(), "src", "pending.ts") },
+				} },
+			});
+		}
 		send({
 			jsonrpc: "2.0",
 			method: "session/update",
@@ -412,7 +428,7 @@ rl.on("line", async (line) => {
 		send({
 			jsonrpc: "2.0",
 			id: msg.id,
-			result: { stopReason: "cancelled", usage: { inputTokens: 1000, outputTokens: 20, cachedReadTokens: 0, cachedWriteTokens: 0 } },
+			result: { stopReason: mode === "cancelled_usage" ? "cancelled" : "end_turn", usage: { inputTokens: 1000, outputTokens: 20 } },
 		});
 	} else if (msg.method === "session/cancel") {
 		fs.appendFileSync(countFile, "session/cancel:" + mode + "\\n");
@@ -637,10 +653,8 @@ function createMockPi(opts = {}) {
 			events.push({ kind: "appendEntry", customType, data, at: Date.now() });
 		},
 		appendUsage(record) {
-			if (opts.throwOnAppendUsage) {
-				throw new Error("usage write failed");
-			}
 			events.push({ kind: "appendUsage", record, at: Date.now() });
+			if (opts.throwOnAppendUsage) throw new Error("usage write failed");
 		},
 	};
 	return { pi, getProvider: () => providerConfig, handlers, commands, events };
@@ -1155,7 +1169,48 @@ try {
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
 		await mock5.handlers.get("session_shutdown")?.();
 
-		// Cancelled turn that still returns ACP usage must preserve multi-round delta via pi.appendUsage
+		// Accounting failure must not turn an already completed write into a failed assistant turn.
+		process.env.FAKE_AGY_MODE = "usage_write_failure";
+		for (const hasUI of [true, false]) {
+			const mock = createMockPi({ throwOnAppendUsage: true });
+			indexMod.default(mock.pi);
+			const cfg = mock.getProvider().config;
+			const notices = [];
+			const stderr = [];
+			await mock.handlers.get("session_start")({}, {
+				cwd: tmpDir, hasUI,
+				ui: { setWidget() {}, notify: (msg, type) => notices.push({ msg, type }) },
+				sessionManager: { getSessionId: () => "pi-usage-failure", getBranch: () => [], getEntries: () => [] },
+			});
+			const originalWrite = process.stderr.write;
+			try {
+				process.stderr.write = (chunk) => { stderr.push(String(chunk)); return true; };
+				let done;
+				for await (const ev of cfg.streamSimple(cfg.models[0], {
+					messages: [{ role: "user", content: "Save the file", timestamp: 1 }],
+				})) {
+					if (ev.type === "error") throw new Error(ev.error.errorMessage);
+					if (ev.type === "done") done = ev.message;
+				}
+				assert.equal(done?.stopReason, "stop");
+				const attempts = mock.events.filter((e) => e.kind === "appendUsage");
+				assert.equal(attempts.length, 1);
+				assert.equal(attempts[0].record.usage.input, 900);
+				const actions = mock.events.find((e) => e.customType === "pi-gravity-actions").data;
+				assert.equal(actions.assistantTimestamp, done.timestamp);
+				assert.equal(actions.tools[0].filePath, "src/saved.ts");
+				const sync = mock.events.find((e) => e.customType === "pi-gravity-sync").data;
+				assert.equal(sync.syncedCount, 2);
+				const warning = "Failed to record multi-round agy usage: usage write failed";
+				assert.deepEqual(notices, hasUI ? [{ msg: warning, type: "warning" }] : []);
+				assert.deepEqual(stderr, hasUI ? [] : [`[pi-gravity] ${warning}\n`]);
+			} finally {
+				process.stderr.write = originalWrite;
+				await mock.handlers.get("session_shutdown")();
+			}
+		}
+
+		// Cancellation keeps the usage delta and finished actions, but never advances the watermark.
 		process.env.FAKE_AGY_MODE = "cancelled_usage";
 		const mock5b = createMockPi();
 		indexMod.default(mock5b.pi);
@@ -1173,6 +1228,12 @@ try {
 			if (ev.type === "error") cancelEv = ev;
 		}
 		assert.ok(cancelEv && cancelEv.reason === "aborted");
+		assert.equal(cancelEv.error.stopReason, "aborted");
+		assert.equal(cancelEv.error.errorMessage, "Request was aborted");
+		const cancelActions = mock5b.events.find((e) => e.customType === "pi-gravity-actions").data;
+		assert.equal(cancelActions.assistantTimestamp, cancelEv.error.timestamp);
+		assert.deepEqual(cancelActions.tools.map((t) => [t.id, t.filePath]), [["saved", "src/saved.ts"]]);
+		assert.ok(!mock5b.events.some((e) => e.customType === "pi-gravity-sync"));
 		assert.equal(cancelEv.error.usage.input, 100);
 		assert.equal(cancelEv.error.usage.output, 20);
 		const cancelUsageRecords = mock5b.events.filter((e) => e.kind === "appendUsage");

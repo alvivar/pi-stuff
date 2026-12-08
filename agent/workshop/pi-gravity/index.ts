@@ -354,17 +354,14 @@ export function splitAgyUsage(
 		const extraInput = rawInput - input;
 		const extraCacheRead = rawCacheRead - cacheRead;
 		const extraCacheWrite = rawCacheWrite - cacheWrite;
-		const extraTotal = extraInput + extraCacheRead + extraCacheWrite;
-		if (extraTotal > 0) {
-			extraUsage = {
-				input: extraInput,
-				output: 0,
-				cacheRead: extraCacheRead,
-				cacheWrite: extraCacheWrite,
-				totalTokens: extraTotal,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			};
-		}
+		extraUsage = {
+			input: extraInput,
+			output: 0,
+			cacheRead: extraCacheRead,
+			cacheWrite: extraCacheWrite,
+			totalTokens: extraInput + extraCacheRead + extraCacheWrite,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
 	}
 
 	const totalTokens = used > 0 ? used : toNonNegInt(u.totalTokens) || rawPrompt + output;
@@ -725,6 +722,16 @@ export default function (pi: ExtensionAPI) {
 		} else if (block.type === "thinking") {
 			block.thinking += delta;
 			turn.stream.push({ type: "thinking_delta", contentIndex: index, delta, partial: turn.output });
+		}
+	}
+
+	function recordUsage(modelId: string, usage: AssistantMessage["usage"], description: string): void {
+		try {
+			pi.appendUsage({ kind: USAGE_KIND, provider: PROVIDER_NAME, model: modelId, usage });
+		} catch (err) {
+			const warning = `Failed to record ${description}: ${err instanceof Error ? err.message : String(err)}`;
+			if (activeCtx?.hasUI) activeCtx.ui.notify(warning, "warning");
+			else process.stderr.write(`[pi-gravity] ${warning}\n`);
 		}
 	}
 
@@ -1223,19 +1230,7 @@ export default function (pi: ExtensionAPI) {
 						if (fullUsage.input + fullUsage.output + fullUsage.cacheRead + fullUsage.cacheWrite > 0) {
 							const rawPrompt = fullUsage.input + fullUsage.cacheRead + fullUsage.cacheWrite;
 							priceAgyUsage(fullUsage, model, resolveScaledOccupancy(rawPrompt, toNonNegInt(turn.contextUsed)));
-							try {
-								pi.appendUsage({
-									kind: USAGE_KIND,
-									provider: PROVIDER_NAME,
-									model: model.id,
-									usage: fullUsage,
-								});
-							} catch (err: any) {
-								const msg = err instanceof Error ? err.message : String(err);
-								const warning = `Failed to record cancelled agy usage: ${msg}`;
-								if (activeCtx?.hasUI) activeCtx.ui.notify(warning, "warning");
-								else process.stderr.write(`[pi-gravity] ${warning}\n`);
-							}
+							recordUsage(model.id, fullUsage, "cancelled agy usage");
 						}
 					}
 					return;
@@ -1246,28 +1241,20 @@ export default function (pi: ExtensionAPI) {
 				const { usage, extraUsage } = splitAgyUsage(res?.usage, turn.contextUsed, model);
 				finalOutput.usage = usage;
 
-				if (extraUsage) {
-					pi.appendUsage({
-						kind: USAGE_KIND,
-						provider: PROVIDER_NAME,
-						model: model.id,
-						usage: extraUsage,
-					});
-				}
+				if (extraUsage) recordUsage(model.id, extraUsage, "multi-round agy usage");
 
 				const aborted = turn.signal?.aborted ?? false;
 				const stopReason = aborted ? "aborted" : mapStopReason(res?.stopReason);
 				finalOutput.stopReason = stopReason;
 
+				clearWidget();
+				flushTurnActions(turn, finalOutput.timestamp, stopReason === "aborted");
 				if (stopReason === "aborted") {
 					finalOutput.errorMessage = "Request was aborted";
 					finalStream.push({ type: "error", reason: "aborted", error: finalOutput });
 					finalStream.end();
 					return;
 				}
-
-				clearWidget();
-				flushTurnActions(turn, finalOutput.timestamp);
 
 				const piSessionId = activeCtx?.sessionManager.getSessionId();
 				if (!isSummaryCall && piSessionId) {
