@@ -1309,7 +1309,12 @@ export default function (pi: ExtensionAPI) {
 		async refreshModels(context: RefreshModelsContext) {
 			const registryModels = activeCtx?.modelRegistry?.getAll();
 			const storedModels = fromStoredModels(context.stored, registryModels);
-			const fallback = storedModels.length > 0 ? storedModels : DEFAULT_MODELS;
+			const fallback =
+				storedModels.length > 0
+					? storedModels
+					: registryModels
+						? DEFAULT_CATALOG.map((entry) => toModel(entry, registryModels))
+						: DEFAULT_MODELS;
 			if (shuttingDown || !context.allowNetwork || context.signal.aborted) return fallback;
 			if (!context.force && storedModels.length > 0 && isCatalogFresh(context.stored)) return storedModels;
 

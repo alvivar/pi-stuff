@@ -589,6 +589,7 @@ async function waitForLog(entry, timeoutMs = 2000) {
 
 try {
 	const piAi = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js").replace(/\\/g, "/"));
+	const piAiProviders = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "providers", "all.js").replace(/\\/g, "/"));
 	const composer = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "provider-composer.js").replace(/\\/g, "/"));
 	const emptyModelConfig = { getProvider: () => undefined };
 
@@ -601,13 +602,19 @@ try {
 		const { config } = getProvider();
 		assert.equal(config.api, "pi-gravity-acp");
 
-		// Default catalog inherits reference pricing & windows from Pi's built-in provider catalogs
+		// Default catalog inherits reference pricing & windows from Pi's installed built-in catalogs
+		const refNeon = piAiProviders.getBuiltinModels("google").find((m) => m.id === "gemini-4-neon");
+		const refClaude = piAiProviders.getBuiltinModels("anthropic").find((m) => m.id === "claude-sonnet-5-5");
+		assert.ok(refNeon && refClaude);
 		const neonDefault = config.models.find((m) => m.id === "gemini-4-neon");
 		const claudeDefault = config.models.find((m) => m.id === "claude-sonnet-5-5");
 		const orchDefault = config.models.find((m) => m.id === "gemini-pro-orchestrator-neon");
-		assert.ok(neonDefault && neonDefault.cost.input === 3 && neonDefault.cost.output === 15 && neonDefault.cost.cacheRead === 0.15);
-		assert.ok(claudeDefault && claudeDefault.cost.input === 2 && claudeDefault.contextWindow === 1_000_000 && claudeDefault.maxTokens === 128_000);
-		assert.ok(orchDefault && orchDefault.cost.input === neonDefault.cost.input);
+		assert.deepEqual(neonDefault.cost, refNeon.cost);
+		assert.equal(neonDefault.contextWindow, refNeon.contextWindow);
+		assert.deepEqual(claudeDefault.cost, refClaude.cost);
+		assert.equal(claudeDefault.contextWindow, refClaude.contextWindow);
+		assert.equal(claudeDefault.maxTokens, refClaude.maxTokens);
+		assert.deepEqual(orchDefault.cost, refNeon.cost);
 
 		// Cached zero-cost / legacy-window models in models-store.json are hydrated immediately
 		const hydratedStored = indexMod.fromStoredModels({
@@ -629,16 +636,36 @@ try {
 			],
 		});
 		assert.equal(hydratedStored.length, 1);
-		assert.equal(hydratedStored[0].cost.input, 2);
-		assert.equal(hydratedStored[0].contextWindow, 1_000_000);
-		assert.equal(hydratedStored[0].maxTokens, 128_000);
+		assert.deepEqual(hydratedStored[0].cost, refClaude.cost);
+		assert.equal(hydratedStored[0].contextWindow, refClaude.contextWindow);
+		assert.equal(hydratedStored[0].maxTokens, refClaude.maxTokens);
 
 		// Runtime modelRegistry entries override static builtins when provided
 		const overriddenStored = indexMod.fromStoredModels(
 			{ checkedAt: Date.now(), models: hydratedStored },
-			[{ ...claudeDefault, provider: "anthropic", cost: { input: 9, output: 45, cacheRead: 0.9, cacheWrite: 11 } }],
+			[{ ...refClaude, cost: { input: 9, output: 45, cacheRead: 0.9, cacheWrite: 11 } }],
 		);
 		assert.equal(overriddenStored[0].cost.input, 9);
+
+		// Without stored cache and without network, refreshModels still applies active modelRegistry overrides
+		const mockOfflineReg = createMockPi();
+		indexMod.default(mockOfflineReg.pi);
+		const cfgOfflineReg = mockOfflineReg.getProvider().config;
+		await mockOfflineReg.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			modelRegistry: {
+				getAll: () => [{ ...refNeon, cost: { input: 99, output: 199, cacheRead: 9.9, cacheWrite: 0 } }],
+			},
+			sessionManager: { getSessionId: () => "pi-sess-offline-reg", getBranch: () => [], getEntries: () => [] },
+		});
+		const offlineModels = await cfgOfflineReg.refreshModels({
+			allowNetwork: false,
+			signal: new AbortController().signal,
+			publish: async () => true,
+		});
+		assert.equal(offlineModels.find((m) => m.id === "gemini-4-neon")?.cost.input, 99);
+		await mockOfflineReg.handlers.get("session_shutdown")?.();
 
 		// Foreign API entries cached under the same "agy" provider key must be ignored
 		const foreign = indexMod.fromStoredModels({
