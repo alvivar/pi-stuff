@@ -33,6 +33,7 @@ import {
 	buildNextSyncState,
 	buildPromptPlan,
 	collectBranchAgyActions,
+	collectCompactionAgyFileOps,
 	injectAgyActionsForHandoff,
 	resolveBranchSyncState,
 } from "./context-sync.ts";
@@ -643,6 +644,15 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_e, ctx) => reconstruct(ctx));
 	pi.on("session_tree", async (_e, ctx) => reconstruct(ctx));
+	pi.on("session_before_compact", async (event) => {
+		collectCompactionAgyFileOps(
+			event.branchEntries,
+			[...event.preparation.messagesToSummarize, ...event.preparation.turnPrefixMessages],
+			ACTIONS_ENTRY_TYPE,
+			PROVIDER_NAME,
+			event.preparation.fileOps,
+		);
+	});
 	pi.on("before_agent_start", async (_e, ctx) => {
 		activeCtx = ctx;
 	});

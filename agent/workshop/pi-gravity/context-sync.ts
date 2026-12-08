@@ -356,3 +356,57 @@ export function injectAgyActionsForHandoff<T extends Message | { role: string }>
 	});
 	return changed ? next : undefined;
 }
+
+export interface CompactionFileOpsLike {
+	read: Set<string>;
+	written: Set<string>;
+	edited: Set<string>;
+}
+
+function extractCleanFilePath(target: unknown): string | undefined {
+	if (typeof target !== "string") return undefined;
+	const trimmed = target.trim();
+	// Skip targets truncated by clipInline() so partial paths never pollute compaction metadata.
+	if (!trimmed || trimmed.endsWith("…")) return undefined;
+	const withoutLines = trimmed.replace(/:\d+(?:-\d+)?$/, "");
+	return withoutLines || undefined;
+}
+
+/**
+ * Populate Pi's compaction `fileOps` sets from `pi-gravity-actions` entries matching the
+ * agy assistant messages selected by Pi for summarization (`messagesToSummarize` and
+ * `turnPrefixMessages`), so multi-compaction kept tails are preserved accurately.
+ */
+export function collectCompactionAgyFileOps(
+	branchEntries: readonly SessionEntryLike[],
+	summarizedMessages: readonly (Message | { role: string })[],
+	actionsEntryType: string,
+	providerName: string,
+	fileOps: CompactionFileOpsLike,
+): void {
+	const timestamps = new Set<number>();
+	for (const msg of summarizedMessages) {
+		if (isAgyAssistant(msg, providerName)) timestamps.add(msg.timestamp);
+	}
+	if (timestamps.size === 0) return;
+
+	for (const entry of branchEntries) {
+		if (entry.type !== "custom" || entry.customType !== actionsEntryType) continue;
+		const data = entry.data as AgyActionsEntryData | undefined;
+		if (typeof data?.assistantTimestamp !== "number" || !timestamps.has(data.assistantTimestamp)) continue;
+		if (!Array.isArray(data.tools)) continue;
+		for (const tool of data.tools) {
+			const succeeded = tool.status === "completed" && (tool.exitCode === undefined || tool.exitCode === 0);
+			if (!succeeded) continue;
+			const isRead = tool.kind === "read" || tool.name === "read_file";
+			const isWrite = tool.name === "write_file";
+			const isEdit = tool.kind === "edit" || tool.name === "edit_file" || isWrite;
+			if (!isRead && !isEdit) continue;
+			const filePath = extractCleanFilePath(tool.target);
+			if (!filePath) continue;
+			if (isWrite) fileOps.written.add(filePath);
+			else if (isEdit) fileOps.edited.add(filePath);
+			else fileOps.read.add(filePath);
+		}
+	}
+}

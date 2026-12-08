@@ -592,6 +592,7 @@ try {
 	const piAi = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js").replace(/\\/g, "/"));
 	const piAiProviders = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "providers", "all.js").replace(/\\/g, "/"));
 	const composer = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "provider-composer.js").replace(/\\/g, "/"));
+	const compactionMod = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "compaction", "compaction.js").replace(/\\/g, "/"));
 	const emptyModelConfig = { getProvider: () => undefined };
 
 	// =========================================================================
@@ -1394,6 +1395,111 @@ try {
 		assert.equal(errNotices[errNotices.length - 1].type, "error");
 		assert.ok(errNotices[errNotices.length - 1].msg.includes("not authenticated"));
 		console.log("TEST_7_AGY_USAGE_COMMAND_OK");
+	}
+
+	// =========================================================================
+	// TEST 8: session_before_compact enriches fileOps from pi-gravity-actions
+	// (including second-compaction kept tails via real Pi prepareCompaction)
+	// =========================================================================
+	{
+		const mock8 = createMockPi();
+		indexMod.default(mock8.pi);
+		const compactHandler = mock8.handlers.get("session_before_compact");
+		assert.ok(typeof compactHandler === "function");
+
+		const mkAgyAst = (ts, text) => ({
+			role: "assistant",
+			api: "pi-gravity-acp",
+			provider: "agy",
+			model: "gemini-4-neon",
+			content: [{ type: "text", text }],
+			usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "stop",
+			timestamp: ts,
+		});
+		const pad = "x".repeat(400);
+		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):
+		//   u1 -> a1 (compacted in c1) -> u2 -> act2(retained.ts) -> a2 -> c1(firstKeptEntryId=u2) -> u3 -> act3 -> a3 -> u4 -> act4 -> a4
+		const branchEntries = [
+			{ id: "u1", parentId: null, type: "message", timestamp: "2026-12-08T00:00:01Z", message: { role: "user", content: pad, timestamp: 1 } },
+			{
+				id: "act1",
+				parentId: "u1",
+				type: "custom",
+				customType: "pi-gravity-actions",
+				timestamp: "2026-12-08T00:00:02Z",
+				data: { assistantTimestamp: 2, tools: [{ id: "t0", kind: "read", name: "read_file", target: "already-compacted.ts", status: "completed" }] },
+			},
+			{ id: "a1", parentId: "act1", type: "message", timestamp: "2026-12-08T00:00:02Z", message: mkAgyAst(2, pad) },
+			{ id: "u2", parentId: "a1", type: "message", timestamp: "2026-12-08T00:00:03Z", message: { role: "user", content: pad, timestamp: 3 } },
+			{
+				id: "act2",
+				parentId: "u2",
+				type: "custom",
+				customType: "pi-gravity-actions",
+				timestamp: "2026-12-08T00:00:04Z",
+				data: { assistantTimestamp: 4, tools: [{ id: "t-ret", kind: "read", name: "read_file", target: "src/retained.ts:1-20", status: "completed" }] },
+			},
+			{ id: "a2", parentId: "act2", type: "message", timestamp: "2026-12-08T00:00:04Z", message: mkAgyAst(4, pad) },
+			{
+				id: "c1",
+				parentId: "a2",
+				type: "compaction",
+				timestamp: "2026-12-08T00:00:05Z",
+				summary: "Summary 1",
+				firstKeptEntryId: "u2",
+				tokensBefore: 1000,
+				details: { readFiles: [], modifiedFiles: [] },
+			},
+			{ id: "u3", parentId: "c1", type: "message", timestamp: "2026-12-08T00:00:06Z", message: { role: "user", content: pad, timestamp: 6 } },
+			{
+				id: "act3",
+				parentId: "u3",
+				type: "custom",
+				customType: "pi-gravity-actions",
+				timestamp: "2026-12-08T00:00:07Z",
+				data: {
+					assistantTimestamp: 7,
+					tools: [
+						{ id: "t1", kind: "read", name: "read_file", target: "src/a.ts:10-40", status: "completed" },
+						{ id: "t2", kind: "edit", name: "edit_file", target: "src/b.ts", status: "completed" },
+						{ id: "t3", kind: "edit", name: "write_file", target: "src/c.ts", status: "completed" },
+						{ id: "t4", kind: "edit", name: "edit_file", target: "src/fail.ts", status: "failed" },
+						{ id: "t5", kind: "read", name: "read_file", target: "src/in-progress.ts", status: "in_progress" },
+						{ id: "t6", kind: "read", name: "read_file", target: "src/nonzero.ts", status: "completed", exitCode: 1 },
+						{ id: "t7", kind: "read", name: "read_file", target: "src/truncated…", status: "completed" },
+						{ id: "t8", kind: "execute", name: "run_command", target: "npm test", status: "completed" },
+					],
+				},
+			},
+			{ id: "a3", parentId: "act3", type: "message", timestamp: "2026-12-08T00:00:07Z", message: mkAgyAst(7, pad) },
+			{ id: "u4", parentId: "a3", type: "message", timestamp: "2026-12-08T00:00:08Z", message: { role: "user", content: pad, timestamp: 8 } },
+			{
+				id: "act4",
+				parentId: "u4",
+				type: "custom",
+				customType: "pi-gravity-actions",
+				timestamp: "2026-12-08T00:00:09Z",
+				data: { assistantTimestamp: 9, tools: [{ id: "t9", kind: "read", name: "read_file", target: "src/after-cut.ts", status: "completed" }] },
+			},
+			{ id: "a4", parentId: "act4", type: "message", timestamp: "2026-12-08T00:00:09Z", message: mkAgyAst(9, pad) },
+		];
+
+		// Keep only the last turn (u4 + a4, ~200 tokens), so compaction #2 summarizes the retained tail (u2+a2) AND (u3+a3)
+		const preparation = compactionMod.prepareCompaction(branchEntries, { enabled: true, reserveTokens: 100, keepRecentTokens: 150 });
+		assert.ok(preparation, "prepareCompaction should produce a preparation");
+		assert.equal(preparation.firstKeptEntryId, "u4");
+
+		const hookResult = await compactHandler({
+			type: "session_before_compact",
+			branchEntries,
+			preparation,
+		});
+		assert.equal(hookResult, undefined, "Hook must not take over Pi's native compaction");
+		assert.deepEqual([...preparation.fileOps.read].sort(), ["src/a.ts", "src/retained.ts"]);
+		assert.deepEqual([...preparation.fileOps.edited], ["src/b.ts"]);
+		assert.deepEqual([...preparation.fileOps.written], ["src/c.ts"]);
+		console.log("TEST_8_COMPACTION_FILE_OPS_OK");
 	}
 } finally {
 	process.chdir(prevCwd);
