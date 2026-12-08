@@ -71,7 +71,7 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run by `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
 - **Pi's system prompt and `<available_skills>` are not injected yet:** `agy` uses its own system prompt and skills. CLI-based Pi skills (like `pi-dock`) can still be invoked by `agy`'s shell once referenced or registered under `~/.gemini/config/skills/`.
 - **Single active turn per Pi process:** concurrent `agy` streams in one Pi process are not supported.
-- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows or pricing in its catalog, so `refreshModels` pairs live model IDs with Pi's reference model catalog (falling back to prefix defaults for unknown models) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
+- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows or pricing in its catalog, so `refreshModels` pairs live model IDs with Pi's reference model catalog (falling back to prefix defaults for unknown models) and caches the catalog for 24h in `~/.pi/agent/models-store.json` (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
 
 ---
 
