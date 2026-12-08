@@ -394,11 +394,10 @@ export function collectCompactionAgyFileOps(
 			const isWrite = tool.name === "write_file";
 			const isEdit = tool.kind === "edit" || tool.name === "edit_file" || isWrite;
 			if (!isRead && !isEdit) continue;
-			const filePath = typeof tool.filePath === "string" && tool.filePath ? tool.filePath : undefined;
-			if (!filePath) continue;
-			if (isWrite) fileOps.written.add(filePath);
-			else if (isEdit) fileOps.edited.add(filePath);
-			else fileOps.read.add(filePath);
+			if (typeof tool.filePath !== "string" || !tool.filePath) continue;
+			if (isWrite) fileOps.written.add(tool.filePath);
+			else if (isEdit) fileOps.edited.add(tool.filePath);
+			else fileOps.read.add(tool.filePath);
 		}
 	}
 }

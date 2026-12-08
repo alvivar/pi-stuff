@@ -736,9 +736,15 @@ export default function (pi: ExtensionAPI) {
 		const toFlush = onlyFinished ? turn.tools.filter(isToolFinished) : turn.tools;
 		if (toFlush.length === 0) return;
 		const remaining = onlyFinished ? turn.tools.filter((t) => !isToolFinished(t)) : [];
+		const persistedTools = toFlush.slice(0, MAX_STORED_TOOLS).map((t) => {
+			const succeeded = t.status === "completed" && (t.exitCode === undefined || t.exitCode === 0);
+			if (succeeded || t.filePath === undefined) return t;
+			const { filePath: _omitted, ...rest } = t;
+			return rest;
+		});
 		pi.appendEntry<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, {
 			assistantTimestamp,
-			tools: toFlush.slice(0, MAX_STORED_TOOLS),
+			tools: persistedTools,
 			totalCount: toFlush.length,
 			durationMs: Math.max(0, Date.now() - turn.startedAt),
 		});

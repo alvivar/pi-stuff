@@ -1484,6 +1484,28 @@ try {
 		assert.equal(exactTools[0].filePath, "project  v2/main.ts");
 		assert.equal(exactTools[1].filePath, "notes/revision:2026");
 
+		// POSIX exact path preservation (literal backslashes and trailing spaces) + Windows separator normalization
+		assert.equal(toolUi.normalizeFilePath("/repo/notes/a\\b", "/repo", path.posix), "notes/a\\b");
+		assert.equal(toolUi.normalizeFilePath("/repo/notes/name ", "/repo", path.posix), "notes/name ");
+		assert.equal(toolUi.normalizeFilePath("/C:/repo/src/a.ts", "C:\\repo", path.win32), "src/a.ts");
+
+		// Failed read_file with huge synthetic path must omit filePath so serialized entry stays bounded
+		const failedBigTools = [];
+		toolUi.upsertAcpToolRecord(
+			failedBigTools,
+			{
+				toolCallId: "t-big-fail",
+				name: "read_file",
+				kind: "read",
+				status: "failed",
+				rawInput: { Path: path.join(tmpDir, "a".repeat(65_536)) },
+			},
+			tmpDir,
+			new Map(),
+		);
+		assert.equal(failedBigTools[0].filePath, undefined);
+		assert.ok(JSON.stringify(failedBigTools[0]).length < 1024);
+
 		const pad = "x".repeat(400);
 		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):
 		//   u1 -> a1 (compacted in c1) -> u2 -> act2(retained.ts) -> a2 -> c1(firstKeptEntryId=u2) -> u3 -> act3 -> a3 -> u4 -> act4 -> a4

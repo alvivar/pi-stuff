@@ -44,6 +44,25 @@ function normalizePath(rawPath: string, cwd: string): string {
 	return p.replace(/\\/g, "/");
 }
 
+/**
+ * Normalize a file path for exact machine-readable tracking (`AgyToolRecord.filePath`):
+ * preserves POSIX filename characters (trailing spaces, backslashes) and converts separators
+ * / strips the leading `/C:/` quirk only on Windows.
+ */
+export function normalizeFilePath(
+	rawPath: string,
+	cwd: string,
+	pathMod: Pick<typeof path, "sep" | "relative" | "isAbsolute"> = path,
+): string {
+	const isWin = pathMod.sep === "\\";
+	let p = rawPath;
+	if (isWin && /^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1);
+	const rel = pathMod.relative(cwd, p);
+	const insideCwd = rel !== "" && rel !== ".." && !rel.startsWith(`..${pathMod.sep}`) && !pathMod.isAbsolute(rel);
+	const out = insideCwd ? rel : p;
+	return isWin ? out.replace(/\\/g, "/") : out;
+}
+
 function singleLine(text: string): string {
 	return text.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
 }
@@ -106,18 +125,20 @@ function extractTargetInfo(u: any, cwd: string): { target?: string; filePath?: s
 		(typeof u.locations?.[0]?.path === "string" && u.locations[0].path) ||
 		undefined;
 	if (rawPath) {
-		const filePath = normalizePath(rawPath, cwd);
-		if (filePath) {
-			const start = typeof input?.StartLine === "number" ? input.StartLine : undefined;
-			const end = typeof input?.EndLine === "number" ? input.EndLine : undefined;
-			const display =
-				start !== undefined && end !== undefined
-					? `${filePath}:${start}-${end}`
-					: start !== undefined
-						? `${filePath}:${start}`
-						: filePath;
-			return { target: clipInline(display), filePath };
-		}
+		const filePath = normalizeFilePath(rawPath, cwd);
+		const displayBase = normalizePath(rawPath, cwd);
+		const start = typeof input?.StartLine === "number" ? input.StartLine : undefined;
+		const end = typeof input?.EndLine === "number" ? input.EndLine : undefined;
+		const display =
+			start !== undefined && end !== undefined
+				? `${displayBase}:${start}-${end}`
+				: start !== undefined
+					? `${displayBase}:${start}`
+					: displayBase;
+		return {
+			...(display ? { target: clipInline(display) } : {}),
+			...(filePath ? { filePath } : {}),
+		};
 	}
 
 	if (typeof input?.Action === "string" && input.Action.trim()) {
@@ -217,7 +238,11 @@ export function upsertAcpToolRecord(
 	if (exitCode !== undefined) record.exitCode = exitCode;
 	if (outputPreview !== undefined) record.outputPreview = outputPreview;
 	const isRead = record.kind === "read" || record.name === "read_file";
+	const isEdit = record.kind === "edit" || record.name === "edit_file" || record.name === "write_file";
 	const isFailed = record.status === "failed" || (record.exitCode !== undefined && record.exitCode !== 0);
+	if (isFailed || (!isRead && !isEdit)) {
+		delete record.filePath;
+	}
 	if (isRead && !isFailed && record.status === "completed") {
 		delete record.outputPreview;
 	}
