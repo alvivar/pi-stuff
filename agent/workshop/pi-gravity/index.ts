@@ -273,11 +273,10 @@ function toNonNegInt(value: unknown): number {
 }
 
 /**
- * Select the prompt-size token count used for input-size pricing tiers: only use `contextUsed`
- * when positive and smaller than the reported cumulative prompt (i.e. multi-round aggregation).
+ * Return window occupancy when it is positive and smaller than the reported cumulative prompt
+ * (meaning the turn spanned multiple internal rounds and needs scaling + occupancy-based tiering).
  */
-function resolveTierPromptTokens(rawPrompt: number, contextUsed?: number): number | undefined {
-	const used = toNonNegInt(contextUsed);
+function resolveScaledOccupancy(rawPrompt: number, used: number): number | undefined {
 	return used > 0 && rawPrompt > used ? used : undefined;
 }
 
@@ -345,8 +344,9 @@ export function splitAgyUsage(
 	let cacheWrite = rawCacheWrite;
 	let extraUsage: AssistantMessage["usage"] | undefined;
 	const rawPrompt = rawInput + rawCacheRead + rawCacheWrite;
-	if (used > 0 && rawPrompt > used) {
-		const scale = used / rawPrompt;
+	const scaledUsed = resolveScaledOccupancy(rawPrompt, used);
+	if (scaledUsed !== undefined) {
+		const scale = scaledUsed / rawPrompt;
 		input = Math.floor(rawInput * scale);
 		cacheRead = Math.floor(rawCacheRead * scale);
 		cacheWrite = Math.floor(rawCacheWrite * scale);
@@ -376,9 +376,8 @@ export function splitAgyUsage(
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	if (model) {
-		const tierPromptTokens = resolveTierPromptTokens(rawPrompt, used);
-		priceAgyUsage(usage, model, tierPromptTokens);
-		if (extraUsage) priceAgyUsage(extraUsage, model, tierPromptTokens);
+		priceAgyUsage(usage, model, scaledUsed);
+		if (extraUsage) priceAgyUsage(extraUsage, model, scaledUsed);
 	}
 	return { usage, extraUsage };
 }
@@ -1207,7 +1206,7 @@ export default function (pi: ExtensionAPI) {
 						const fullUsage = splitAgyUsage(res.usage).usage;
 						if (fullUsage.input + fullUsage.output + fullUsage.cacheRead + fullUsage.cacheWrite > 0) {
 							const rawPrompt = fullUsage.input + fullUsage.cacheRead + fullUsage.cacheWrite;
-							priceAgyUsage(fullUsage, model, resolveTierPromptTokens(rawPrompt, turn.contextUsed));
+							priceAgyUsage(fullUsage, model, resolveScaledOccupancy(rawPrompt, toNonNegInt(turn.contextUsed)));
 							try {
 								pi.appendUsage({
 									kind: USAGE_KIND,
