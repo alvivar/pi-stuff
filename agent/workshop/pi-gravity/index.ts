@@ -34,6 +34,7 @@ import {
 	buildPromptPlan,
 	collectBranchAgyActions,
 	collectCompactionAgyFileOps,
+	getAgyFileOpKind,
 	injectAgyActionsForHandoff,
 	resolveBranchSyncState,
 } from "./context-sync.ts";
@@ -737,8 +738,7 @@ export default function (pi: ExtensionAPI) {
 		if (toFlush.length === 0) return;
 		const remaining = onlyFinished ? turn.tools.filter((t) => !isToolFinished(t)) : [];
 		const persistedTools = toFlush.slice(0, MAX_STORED_TOOLS).map((t) => {
-			const succeeded = t.status === "completed" && (t.exitCode === undefined || t.exitCode === 0);
-			if (succeeded || t.filePath === undefined) return t;
+			if (t.filePath === undefined || getAgyFileOpKind(t)) return t;
 			const { filePath: _omitted, ...rest } = t;
 			return rest;
 		});

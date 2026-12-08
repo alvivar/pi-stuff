@@ -425,6 +425,57 @@ rl.on("line", async (line) => {
 				},
 			},
 		});
+	} else if (msg.method === "session/prompt" && mode === "action_persistence") {
+		const sid = msg.params.sessionId;
+		// Partial ACP updates: path arrives before kind/name, completion arrives without repeating path
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "partial1",
+					locations: [{ path: path.join(process.cwd(), "src", "notes.ts") }],
+					status: "in_progress",
+				},
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call_update",
+					toolCallId: "partial1",
+					kind: "read",
+					status: "completed",
+				},
+			},
+		});
+		// Failed read_file with huge synthetic path must not persist filePath into pi-gravity-actions
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: sid,
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "bigfail1",
+					name: "read_file",
+					kind: "read",
+					status: "failed",
+					rawInput: { Path: path.join(process.cwd(), "a".repeat(65_536)) },
+				},
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checked" } } },
+		});
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
 	} else if (msg.method === "session/prompt") {
 		const sid = msg.params.sessionId;
 		send({
@@ -1484,27 +1535,39 @@ try {
 		assert.equal(exactTools[0].filePath, "project  v2/main.ts");
 		assert.equal(exactTools[1].filePath, "notes/revision:2026");
 
-		// POSIX exact path preservation (literal backslashes and trailing spaces) + Windows separator normalization
+		// POSIX exact path preservation (literal backslashes, trailing spaces, relative vs session cwd) + Windows normalization
 		assert.equal(toolUi.normalizeFilePath("/repo/notes/a\\b", "/repo", path.posix), "notes/a\\b");
 		assert.equal(toolUi.normalizeFilePath("/repo/notes/name ", "/repo", path.posix), "notes/name ");
+		assert.equal(toolUi.normalizeFilePath("src/notes.ts", "/repo", path.posix), "src/notes.ts");
 		assert.equal(toolUi.normalizeFilePath("/C:/repo/src/a.ts", "C:\\repo", path.win32), "src/a.ts");
 
-		// Failed read_file with huge synthetic path must omit filePath so serialized entry stays bounded
-		const failedBigTools = [];
-		toolUi.upsertAcpToolRecord(
-			failedBigTools,
-			{
-				toolCallId: "t-big-fail",
-				name: "read_file",
-				kind: "read",
-				status: "failed",
-				rawInput: { Path: path.join(tmpDir, "a".repeat(65_536)) },
-			},
-			tmpDir,
-			new Map(),
-		);
-		assert.equal(failedBigTools[0].filePath, undefined);
-		assert.ok(JSON.stringify(failedBigTools[0]).length < 1024);
+		// End-to-end persistence check: partial ACP updates retain filePath, failed 64 KiB read drops filePath before appendEntry
+		process.env.FAKE_AGY_MODE = "action_persistence";
+		const mock8p = createMockPi();
+		indexMod.default(mock8p.pi);
+		const cfg8p = mock8p.getProvider().config;
+		await mock8p.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-8p", getBranch: () => [], getEntries: () => [] },
+		});
+		let msg8p = null;
+		for await (const ev of cfg8p.streamSimple(cfg8p.models[0], {
+			messages: [{ role: "user", content: "Check partial and failed paths", timestamp: Date.now() }],
+		})) {
+			if (ev.type === "error") throw new Error("stream8p error: " + ev.error?.errorMessage);
+			if (ev.type === "done") msg8p = ev.message;
+		}
+		assert.ok(msg8p);
+		const persistedActions = mock8p.events.filter((e) => e.kind === "appendEntry" && e.customType === "pi-gravity-actions");
+		assert.equal(persistedActions.length, 1);
+		const persistedTools = persistedActions[0].data.tools;
+		const partialRec = persistedTools.find((t) => t.id === "partial1");
+		const bigFailRec = persistedTools.find((t) => t.id === "bigfail1");
+		assert.equal(partialRec?.filePath, "src/notes.ts", "Partial ACP update must preserve filePath until completion");
+		assert.equal(bigFailRec?.filePath, undefined, "Failed tool must omit filePath when persisted");
+		assert.ok(JSON.stringify(persistedActions[0].data).length < 2048, "Persisted actions entry must stay bounded");
+		await mock8p.handlers.get("session_shutdown")?.();
 
 		const pad = "x".repeat(400);
 		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):

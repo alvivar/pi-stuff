@@ -365,6 +365,19 @@ export interface CompactionFileOpsLike {
 }
 
 /**
+ * Classify a completed, successful agy tool record into Pi's compaction file operation kind,
+ * or `undefined` if failed, unfinished, or not a file read/write/edit tool.
+ */
+export function getAgyFileOpKind(tool: AgyToolRecord): "read" | "write" | "edit" | undefined {
+	const succeeded = tool.status === "completed" && (tool.exitCode === undefined || tool.exitCode === 0);
+	if (!succeeded) return undefined;
+	if (tool.name === "write_file") return "write";
+	if (tool.kind === "edit" || tool.name === "edit_file") return "edit";
+	if (tool.kind === "read" || tool.name === "read_file") return "read";
+	return undefined;
+}
+
+/**
  * Populate Pi's compaction `fileOps` sets from `pi-gravity-actions` entries matching the
  * agy assistant messages selected by Pi for summarization (`messagesToSummarize` and
  * `turnPrefixMessages`), so multi-compaction kept tails are preserved accurately.
@@ -388,15 +401,10 @@ export function collectCompactionAgyFileOps(
 		if (typeof data?.assistantTimestamp !== "number" || !timestamps.has(data.assistantTimestamp)) continue;
 		if (!Array.isArray(data.tools)) continue;
 		for (const tool of data.tools) {
-			const succeeded = tool.status === "completed" && (tool.exitCode === undefined || tool.exitCode === 0);
-			if (!succeeded) continue;
-			const isRead = tool.kind === "read" || tool.name === "read_file";
-			const isWrite = tool.name === "write_file";
-			const isEdit = tool.kind === "edit" || tool.name === "edit_file" || isWrite;
-			if (!isRead && !isEdit) continue;
-			if (typeof tool.filePath !== "string" || !tool.filePath) continue;
-			if (isWrite) fileOps.written.add(tool.filePath);
-			else if (isEdit) fileOps.edited.add(tool.filePath);
+			const op = getAgyFileOpKind(tool);
+			if (!op || typeof tool.filePath !== "string" || !tool.filePath) continue;
+			if (op === "write") fileOps.written.add(tool.filePath);
+			else if (op === "edit") fileOps.edited.add(tool.filePath);
 			else fileOps.read.add(tool.filePath);
 		}
 	}

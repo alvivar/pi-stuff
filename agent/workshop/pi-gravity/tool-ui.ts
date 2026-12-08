@@ -46,20 +46,22 @@ function normalizePath(rawPath: string, cwd: string): string {
 
 /**
  * Normalize a file path for exact machine-readable tracking (`AgyToolRecord.filePath`):
- * preserves POSIX filename characters (trailing spaces, backslashes) and converts separators
- * / strips the leading `/C:/` quirk only on Windows.
+ * resolves relative paths against the session `cwd` (never `process.cwd()`), preserves POSIX
+ * filename characters (trailing spaces, backslashes), and converts separators / strips the
+ * leading `/C:/` quirk only on Windows.
  */
 export function normalizeFilePath(
 	rawPath: string,
 	cwd: string,
-	pathMod: Pick<typeof path, "sep" | "relative" | "isAbsolute"> = path,
+	pathMod: Pick<typeof path, "sep" | "relative" | "resolve" | "isAbsolute"> = path,
 ): string {
 	const isWin = pathMod.sep === "\\";
 	let p = rawPath;
 	if (isWin && /^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1);
-	const rel = pathMod.relative(cwd, p);
+	const resolved = pathMod.isAbsolute(p) ? p : pathMod.resolve(cwd, p);
+	const rel = pathMod.relative(cwd, resolved);
 	const insideCwd = rel !== "" && rel !== ".." && !rel.startsWith(`..${pathMod.sep}`) && !pathMod.isAbsolute(rel);
-	const out = insideCwd ? rel : p;
+	const out = insideCwd ? rel : resolved;
 	return isWin ? out.replace(/\\/g, "/") : out;
 }
 
@@ -238,11 +240,7 @@ export function upsertAcpToolRecord(
 	if (exitCode !== undefined) record.exitCode = exitCode;
 	if (outputPreview !== undefined) record.outputPreview = outputPreview;
 	const isRead = record.kind === "read" || record.name === "read_file";
-	const isEdit = record.kind === "edit" || record.name === "edit_file" || record.name === "write_file";
 	const isFailed = record.status === "failed" || (record.exitCode !== undefined && record.exitCode !== 0);
-	if (isFailed || (!isRead && !isEdit)) {
-		delete record.filePath;
-	}
 	if (isRead && !isFailed && record.status === "completed") {
 		delete record.outputPreview;
 	}
