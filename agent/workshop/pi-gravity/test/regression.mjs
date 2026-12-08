@@ -472,11 +472,14 @@ rl.on("line", async (line) => {
 				},
 			},
 		});
-		if (mode === "mcp_cancel_usage") {
+		if (mode === "mcp_cancel_usage" || mode === "mcp_cancel_zero_used") {
 			send({
 				jsonrpc: "2.0",
 				method: "session/update",
-				params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 100, size: 1048576 } },
+				params: {
+					sessionId: sid,
+					update: { sessionUpdate: "usage_update", used: mode === "mcp_cancel_zero_used" ? 0 : 100, size: 1048576 },
+				},
 			});
 		}
 		await new Promise((r) => setTimeout(r, 25));
@@ -492,7 +495,9 @@ rl.on("line", async (line) => {
 			const cancelledResult =
 				mode === "mcp_cancel_usage"
 					? { stopReason: "cancelled", usage: { inputTokens: 1000, outputTokens: 20, cachedReadTokens: 300, cachedWriteTokens: 0 } }
-					: { stopReason: "cancelled" };
+					: mode === "mcp_cancel_zero_used"
+						? { stopReason: "cancelled", usage: { inputTokens: 300_000, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 } }
+						: { stopReason: "cancelled" };
 			send({ jsonrpc: "2.0", id: msg.id, result: cancelledResult });
 			return;
 		}
@@ -1083,6 +1088,19 @@ try {
 		assert.ok(boundarySplit.extraUsage);
 		const boundaryTotalCost = boundarySplit.usage.cost.total + boundarySplit.extraUsage.cost.total;
 		assert.ok(Math.abs(boundaryTotalCost - 1.2) < 1e-6, `Expected high-tier cost 1.2, got ${boundaryTotalCost}`);
+
+		// Single-round turn without delta where used includes output tokens must stay on billable prompt tier
+		const singleRoundSplit = indexMod.splitAgyUsage(
+			{ inputTokens: 199_999, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0 },
+			200_001,
+			tieredModel,
+		);
+		assert.equal(singleRoundSplit.extraUsage, undefined);
+		const expectedSingleCost = (199_999 * 2 + 2 * 12) / 1_000_000;
+		assert.ok(
+			Math.abs(singleRoundSplit.usage.cost.total - expectedSingleCost) < 1e-9,
+			`Expected single-round base tier cost ${expectedSingleCost}, got ${singleRoundSplit.usage.cost.total}`,
+		);
 		// Verify --disable-telemetry was passed to agy acp spawns
 		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
@@ -1163,6 +1181,45 @@ try {
 			(1000 * model5c.cost.input + 20 * model5c.cost.output + 300 * model5c.cost.cacheRead) / 1_000_000;
 		assert.ok(Math.abs(pausedUsageRecords[0].record.usage.cost.total - expectedPausedCost) < 1e-9);
 		await mock5c.handlers.get("session_shutdown")?.();
+
+		// Paused MCP cancel with used=0 must price rawPrompt at the same tier as a normal turn (not base tier via used=0)
+		process.env.FAKE_AGY_MODE = "mcp_cancel_zero_used";
+		const mock5z = createMockPi();
+		indexMod.default(mock5z.pi);
+		const cfg5z = mock5z.getProvider().config;
+		await mock5z.handlers.get("session_start")?.({}, {
+			cwd: tmpDir,
+			hasUI: false,
+			sessionManager: { getSessionId: () => "pi-sess-5z", getBranch: () => [], getEntries: () => [] },
+		});
+		const tieredCancelModel = {
+			...cfg5z.models[0],
+			cost: {
+				input: 2,
+				output: 12,
+				cacheRead: 0.2,
+				cacheWrite: 0,
+				tiers: [{ inputTokensAbove: 200_000, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 0 }],
+			},
+		};
+		for await (const ev of cfg5z.streamSimple(tieredCancelModel, {
+			messages: [sys5c, { role: "user", content: "Pause with used=0", timestamp: Date.now() }],
+		})) {
+			if (ev.type === "error") throw new Error("stream5z error: " + ev.error?.errorMessage);
+		}
+		await mock5z.handlers.get("agent_end")?.();
+		const deadline5z = Date.now() + 2000;
+		while (Date.now() < deadline5z && !mock5z.events.some((e) => e.kind === "appendUsage")) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		const zeroUsedRecs = mock5z.events.filter((e) => e.kind === "appendUsage");
+		assert.equal(zeroUsedRecs.length, 1);
+		assert.ok(
+			Math.abs(zeroUsedRecs[0].record.usage.cost.total - 1.2) < 1e-6,
+			`Expected high-tier cost 1.2 for used=0 paused cancel, got ${zeroUsedRecs[0].record.usage.cost.total}`,
+		);
+		await mock5z.handlers.get("session_shutdown")?.();
+		process.env.FAKE_AGY_MODE = "mcp_cancel_usage";
 
 		// If appendUsage throws during paused cancel, surface a warning notification instead of dropping it silently
 		const mock5d = createMockPi({ throwOnAppendUsage: true });

@@ -274,6 +274,15 @@ function toNonNegInt(value: unknown): number {
 }
 
 /**
+ * Select the prompt-size token count used for input-size pricing tiers: only use `contextUsed`
+ * when positive and smaller than the reported cumulative prompt (i.e. multi-round aggregation).
+ */
+function resolveTierPromptTokens(rawPrompt: number, contextUsed?: number): number | undefined {
+	const used = toNonNegInt(contextUsed);
+	return used > 0 && rawPrompt > used ? used : undefined;
+}
+
+/**
  * Populate `usage.cost` from `model.cost`. When `tierPromptTokens` is provided for a multi-round
  * aggregate (`extraUsage` or paused-cancel `fullUsage`), select any input-size pricing tier from
  * single-round window occupancy rather than the summed multi-round total.
@@ -368,7 +377,7 @@ export function splitAgyUsage(
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	if (model) {
-		const tierPromptTokens = used > 0 ? used : undefined;
+		const tierPromptTokens = resolveTierPromptTokens(rawPrompt, used);
 		priceAgyUsage(usage, model, tierPromptTokens);
 		if (extraUsage) priceAgyUsage(extraUsage, model, tierPromptTokens);
 	}
@@ -1198,7 +1207,8 @@ export default function (pi: ExtensionAPI) {
 					if (!shuttingDown && res?.usage) {
 						const fullUsage = splitAgyUsage(res.usage).usage;
 						if (fullUsage.input + fullUsage.output + fullUsage.cacheRead + fullUsage.cacheWrite > 0) {
-							priceAgyUsage(fullUsage, model, turn.contextUsed);
+							const rawPrompt = fullUsage.input + fullUsage.cacheRead + fullUsage.cacheWrite;
+							priceAgyUsage(fullUsage, model, resolveTierPromptTokens(rawPrompt, turn.contextUsed));
 							try {
 								pi.appendUsage({
 									kind: USAGE_KIND,
