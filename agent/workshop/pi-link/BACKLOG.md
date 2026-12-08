@@ -23,7 +23,7 @@ not reviewed, changed or summarized here, and their items are assessed separatel
 Candidates are listed in priority order, ranked by real user and maintenance value
 rather than theoretical edge cases, external-host gaps, or speculative features
 (reprioritized after 0.7.0 and the Pi 1.7.0 / code-review pass). Their `BL-` numbers
-are stable identifiers, not ranks. BL-12 to BL-23 come from the 0.6.1 review, which
+are stable identifiers, not ranks. Identifiers 12–23 come from the 0.6.1 review, which
 a second reviewer checked independently; BL-24 comes from the 0.7.0 review,
 and BL-25 from the Pi 1.8.0 API check.
 
@@ -180,30 +180,9 @@ and POSIX. Do not copy Pi's whole path module, add a Pi dependency or raise the
 floor for this. Until then, the `expandTilde` comment ("Match Pi's
 expandTildePath") overstates the match.
 
-### BL-19 — The wrapper's name does not survive `/new`
-
-**Priority:** 7. **Status:** Open; a decision first.
-
-`PI_LINK_NAME` is read and deleted on the first `session_start`, so child processes
-do not inherit it. Pi 1.5.2 builds a fresh runtime on `/new` and calls the extension
-factory again; the new session has no saved link name, so a terminal started with
-`pi-link builder` takes the session name or a random `t-xxxx`, and joins the link
-under it because the wrapper's `--link` is reapplied. An explicit
-`pi --link-name builder` is reapplied too and keeps its name. This is source reading
-of Pi and pi-link; `/new` was not run.
-
-*Outcome sought:* a decided behavior for the link name after `/new`, documented.
-
-*Revisit when:* a user is surprised by the rename, or the wrapper's documentation is
-next edited.
-
-*Constraints:* saved names and connection intent belong to the session by design.
-Carrying `builder` into the new session creates two sessions with the same name,
-which makes `pi-link builder` ambiguous on the next launch.
-
 ### BL-20 — An empty `--link-name` exits the host from `session_start`
 
-**Priority:** 8. **Status:** Open; a decision first.
+**Priority:** 7. **Status:** Open; a decision first.
 
 `pi --link-name ""` reaches `console.error` and `process.exit(1)` inside the
 `session_start` handler, which ends Pi without its own shutdown path. Rejecting the
@@ -219,29 +198,9 @@ state by this exit.
 *Constraints:* no fallback to a random name, and no `throw` whose capture by the host
 silently changes the contract.
 
-### BL-18 — State the Oh My Pi support scope
-
-**Priority:** 9. **Status:** Open; a decision, not code.
-
-The code carries two accommodations for Oh My Pi. `loadMode: "essential"` shipped in
-0.5.1 after a real report of the tools not being visible there. `result.isError` in
-the result renderer shipped in 0.6.1 by the owner's choice, from source reading and
-not tested under Oh My Pi. BL-9 and `REPORT-omp-renderer-signature.md` record further
-gaps, also from source reading and none reproduced. The README describes Pi only and
-does not say what is known to work under Oh My Pi.
-
-*Outcome sought:* a short scope note for someone who arrives through the 0.5.1 fix —
-what is known to work and what is unknown — or an explicit decision that none is
-needed.
-
-*Revisit when:* the owner decides; it comes before BL-9, which depends on the answer.
-
-*Constraints:* do not infer full support, and do not remove the two accommodations.
-This entry does not authorize BL-9 or a call-renderer adapter.
-
 ### BL-9 — OMP compact contract: instructions and completion
 
-**Priority:** 10. **Status:** Open.
+**Priority:** 8. **Status:** Open.
 
 The remote compaction start (`index.ts` ~728) relies on Pi's `compact()`
 contract. Source reading of OMP v18.15.0 (commit 3fedf8d) reports three gaps
@@ -268,7 +227,8 @@ an outcome, it remains until session teardown.
 *Outcome sought:* under OMP, `link_compact` instructions reach the compaction,
 and every request gets exactly one outcome that matches what happened.
 
-*Revisit when:* OMP is actually used with pi-link and BL-18 decides to support it.
+*Revisit when:* OMP is actually used with pi-link and the owner explicitly decides
+to support its compaction contract.
 A fix then needs, in order: OMP's source confirms how to pass the instructions and
 how to get an unambiguous outcome in each OMP mode; an isolated harness covers
 success, `onError` plus a rejection, a rejection without a callback and a resolve
@@ -280,7 +240,7 @@ reported source reading, not runtime: none of the three gaps was reproduced.
 
 ### BL-16 — One local rule for "the status changed"
 
-**Priority:** 11. **Status:** Open, optional. A simplification; no defect shown.
+**Priority:** 9. **Status:** Open, optional. A simplification; no defect shown.
 
 Five handlers repeat the same sequence — read the status identity, mutate, compare,
 move `stateSince`, push — and `syncCompactionStatus()` keeps a separate
@@ -298,28 +258,9 @@ documented at `syncCompactionStatus()`. Forced pushes for a context change with 
 identity change must still go out, and a handover between two calls of the same tool
 stays one status.
 
-### BL-23 — Small source cleanups
-
-**Priority:** 12. **Status:** Open, optional.
-
-- `flushInbox()` returns on `!ctx`, a state with no normal producer, and the function
-  does not use `ctx`. `getUi()` and `isRuntimeLive()` are a different matter and stay.
-- The startup connect is deferred with `setTimeout(…, 0)` for a real reason — the
-  stale-context crash fixed in 0.1.10 — that the code does not state next to it.
-- In `bin/pi-link.mjs` the dispatch runs in the middle of the file, which is why
-  `UNKNOWN` carries a comment about its temporal dead zone; dispatching at the end
-  removes that dependency. The post-parse `resolveName === null` check and the
-  dispatch `default` are unreachable with the current parser.
-
-*Outcome sought:* the same behavior with less to explain.
-
-*Revisit when:* the surrounding code is next touched for another reason.
-
-*Constraints:* behavior-identical. The startup deferral itself stays.
-
 ### BL-25 — Show when an extension UI prompt is waiting for the user
 
-**Priority:** 13. **Status:** Open, optional; no workflow need established.
+**Priority:** 10. **Status:** Open, optional; no workflow need established.
 
 Pi's `ui_prompt_start` / `ui_prompt_end` events have existed since 0.84.4,
 within pi-link's 0.85.0 floor. Pi's extension docs and types describe blocking
@@ -347,7 +288,7 @@ strings with the existing `sinceSeconds` field, so `waiting` does not break
 
 ### BL-2 — Remote model / thinking control
 
-**Priority:** 14. **Status:** Parked.
+**Priority:** 11. **Status:** Parked.
 
 A terminal cannot ask a peer to change its model or thinking level; today each
 user sets both on the terminal that owns the task.
@@ -367,7 +308,7 @@ be treated as a specification.
 
 ### BL-3 — Root / global agent across groups
 
-**Priority:** 15. **Status:** Parked.
+**Priority:** 12. **Status:** Parked.
 
 Groups isolate an agent's attention to terminals sharing its `@group`. There is no
 agent that spans them.
@@ -384,7 +325,7 @@ is an ordinary member of group `g` with an empty local part.
 
 ### BL-4 — Traffic monitor
 
-**Priority:** 16. **Status:** Parked.
+**Priority:** 13. **Status:** Parked.
 
 No terminal can observe traffic between other terminals.
 
@@ -402,7 +343,7 @@ idle-gated inbox), so it cannot be revived as written.
 
 ### BL-5 — Grouped ordering in `pi-link --status`
 
-**Priority:** 17 — low, cosmetic. **Status:** Parked.
+**Priority:** 14 — low, cosmetic. **Status:** Parked.
 
 `--status` lists every terminal of every group in one flat table.
 
@@ -421,6 +362,10 @@ grow into one.
 These were decided against, and each parked candidate above has a plausible path
 back into one of them. Rejecting them again is not free; do not re-derive.
 
+- **Do not add an Oh My Pi mention to `README.md`** — the owner chose to keep the
+  README focused on Pi while retaining the existing `loadMode: "essential"` and
+  `result.isError` accommodations. This neither promises OMP support nor denies
+  compatibility; BL-9 remains conditional on real use and an explicit support decision.
 - **Do not persist `link-active` from `pi-link <name>` for OSC 7577 Program Resume** —
   Pi 1.7.0's OSC 7577 resume command omits extension flags (`--link`, `--link-name`)
   and `PI_LINK_NAME`, so a terminal resuming `pi --session <id>` restores the saved
