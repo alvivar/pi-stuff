@@ -8,6 +8,10 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ## Unreleased
 
+### Added
+
+- **Left-click received link messages to expand or collapse them.** Click the content or hint of a message exceeding the six-row preview; padding and double/triple clicks are left alone. The toggle is local until Ctrl+O applies the global expansion state or the host rebuilds the message. Hosts or modes without mouse support keep the existing keyboard behavior.
+
 ### Changed
 
 - **Pi host packages are declared as optional peer dependencies.** `package.json` lists `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox`, which the extension imports from the host Pi, as optional `peerDependencies` with range `*`. npm does not install them with pi-link, and the extension keeps using the copies Pi provides.

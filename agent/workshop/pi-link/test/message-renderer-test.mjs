@@ -153,7 +153,7 @@ const BG = "{bg:customMessageBg}";
 
 let renderer;
 const tools = new Map();
-createExtension({
+const api = {
   registerFlag() {},
   getFlag: () => false, // never connects: no socket is dialled, no port is bound
   on() {},
@@ -166,7 +166,8 @@ createExtension({
   getSessionName: () => undefined,
   setSessionName() {},
   sendMessage() {},
-});
+};
+createExtension(api);
 
 const component = (content, { expanded = false, details, outputPad = 0 } = {}) =>
   renderer({ content, details, customType: "link" }, { expanded, outputPad }, theme);
@@ -442,6 +443,71 @@ check("renderer: the extension registers a renderer for the link type", typeof r
   check("7: the Box itself is invalidated too", c.invalidated === 1);
 }
 
+// ── 7b. Local mouse expansion of received messages ──────────────────────────
+
+// The stub Box has no mouse router: exercise the production child directly here.
+// Block 9 separately drives the real Box's routing and caches.
+const leftClick = { type: "click", button: "left" };
+const clickChild = (panel, event = leftClick) => panel.children[0].handleMouse?.(event);
+
+for (const initiallyExpanded of [false, true]) {
+  const panel = component(lines(30), { expanded: initiallyExpanded });
+  const initial = panel.render(80);
+  check(`7b: initial expanded=${initiallyExpanded} matches the host option`,
+    hasHint(initial) === !initiallyExpanded);
+  check(`7b: initial expanded=${initiallyExpanded}: left click is handled`,
+    clickChild(panel)?.handled === true);
+  check(`7b: initial expanded=${initiallyExpanded}: first click flips the view`,
+    hasHint(panel.render(80)) === initiallyExpanded);
+  check(`7b: initial expanded=${initiallyExpanded}: second click is handled`,
+    clickChild(panel, { ...leftClick, clickCount: 1 })?.handled === true);
+  check(`7b: initial expanded=${initiallyExpanded}: second click restores the view`,
+    JSON.stringify(panel.render(80)) === JSON.stringify(initial));
+}
+
+{
+  const panel = component(lines(6));
+  const before = panel.render(80);
+  check("7b: six visual rows do not consume a click",
+    clickChild(panel) === undefined &&
+      JSON.stringify(panel.render(80)) === JSON.stringify(before));
+}
+
+{
+  const panel = component("x".repeat(200), { outputPad: 2 });
+  panel.render(30);
+  check("7b: one logical line wrapping past six rows is toggleable",
+    clickChild(panel)?.handled === true && !hasHint(panel.render(30)));
+  const wide = panel.render(300);
+  check("7b: the same text at a wider width no longer consumes clicks",
+    clickChild(panel) === undefined &&
+      JSON.stringify(panel.render(300)) === JSON.stringify(wide));
+  check("7b: returning to a narrow width preserves local expansion",
+    !hasHint(panel.render(30)) && clickChild(panel)?.handled === true &&
+      hasHint(panel.render(30)));
+}
+
+{
+  const panel = component(lines(30));
+  const before = panel.render(80);
+  for (const event of [
+    ...["press", "drag", "release", "wheel"].map((type) => ({ ...leftClick, type })),
+    ...["right", "middle"].map((button) => ({ ...leftClick, button })),
+    ...[2, 3].map((clickCount) => ({ ...leftClick, clickCount })),
+  ]) {
+    check(`7b: ${JSON.stringify(event)} is not consumed or toggled`,
+      clickChild(panel, event) === undefined &&
+        JSON.stringify(panel.render(80)) === JSON.stringify(before));
+  }
+  clickChild(panel);
+  panel.invalidate();
+  check("7b: invalidation preserves local expansion", !hasHint(panel.render(80)));
+  check("7b: a host rebuild restores collapsed global state",
+    hasHint(component(lines(30), { expanded: false }).render(80)));
+  check("7b: a host rebuild restores expanded global state",
+    !hasHint(component(lines(30), { expanded: true }).render(80)));
+}
+
 // ── 8. Outgoing tool calls: link_send and link_compact ─────────────────────
 
 // Each tool's own argument key and its established behavior for absent or non-string
@@ -705,6 +771,56 @@ if (REAL_TUI) {
   box2.addChild(invalidatable);
   box2.invalidate();
   check("9: real Box delegates invalidate to its child", childInvalidated);
+  // Load the production renderer again, changing only its pi-tui import to the
+  // installed module. Other host dependencies stay stubbed; no session starts.
+  const realIndexUrl = INDEX_URL + "?real-tui";
+  const realHook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "@earendil-works/pi-tui" && context.parentURL === realIndexUrl) {
+        return { url: pathToFileURL(REAL_TUI).href, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+  });
+  let realFactory;
+  try { realFactory = (await import(realIndexUrl)).default; }
+  finally { realHook.deregister(); }
+  let realRenderer;
+  realFactory({
+    ...api,
+    registerTool() {},
+    registerMessageRenderer(type, fn) { if (type === "link") realRenderer = fn; },
+  });
+  const plainTheme = { fg: (_role, text) => text, bg: (_role, text) => text };
+  const realMessage = (text) =>
+    realRenderer({ content: text }, { expanded: false, outputPad: 2 }, plainTheme);
+  const panel = realMessage(lines(30));
+  const initial = panel.render(80);
+  const mouse = (x, y, height) => ({
+    ...leftClick, clickCount: 1, x, y, screenX: x, screenY: y,
+    width: 80, height, shift: false, alt: false, ctrl: false,
+  });
+  check("9: production renderer returns the real Box", panel instanceof RealBox);
+  check("9: real Box ignores side and top padding clicks",
+    panel.handleMouse(mouse(0, 1, initial.length)) === undefined &&
+      panel.handleMouse(mouse(2, 0, initial.length)) === undefined &&
+      JSON.stringify(panel.render(80)) === JSON.stringify(initial));
+  // Click the hint row, then content: both are part of the preview component.
+  check("9: real Box routes a hint click to the production preview",
+    panel.handleMouse(mouse(2, 7, initial.length))?.handled === true);
+  const expanded = panel.render(80);
+  check("9: real Box cache reflects expansion without parent invalidation",
+    !hasHint(expanded) && expanded.length === 32);
+  check("9: real Box routes a content click to collapse",
+    panel.handleMouse(mouse(2, 1, expanded.length))?.handled === true);
+  check("9: real Box cache restores the exact preview",
+    JSON.stringify(panel.render(80)) === JSON.stringify(initial));
+  const shortPanel = realMessage(lines(6));
+  const shortRows = shortPanel.render(80);
+  check("9: real renderer leaves short-message clicks unhandled",
+    shortPanel.handleMouse(mouse(2, 1, shortRows.length)) === undefined &&
+      JSON.stringify(shortPanel.render(80)) === JSON.stringify(shortRows));
+
   console.log(`\n  (block 9 ran against ${REAL_TUI})`);
 } else {
   console.log("\n  (block 9 SKIPPED: installed pi-tui not found — stub-only evidence)");
