@@ -192,7 +192,7 @@ function messagePreview(
 ): Component {
   const hint = new Text("", 0, 0);
   return {
-    render(width: number): string[] {
+    render(width: number): readonly string[] {
       const rows = content.render(width);
       if (rows.length <= PREVIEW_ROWS) return rows;
       // Rebuilt every render so a rebound key is never shown stale; it is one short
