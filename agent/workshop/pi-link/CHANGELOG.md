@@ -12,6 +12,8 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 - **Pi host packages are declared as optional peer dependencies.** `package.json` lists `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox`, which the extension imports from the host Pi, as optional `peerDependencies` with range `*`. npm does not install them with pi-link, and the extension keeps using the copies Pi provides.
 
+- **Extension TypeScript signatures aligned with current `pi-tui` types.** The message preview component's `render` method now declares `readonly string[]` (matching `Component.render` in `pi-tui` 1.6.0+), and the `/link-name` autocomplete provider's `getSuggestions` is now `async` to match `AutocompleteProvider`'s `Promise` return type. Runtime behavior under Pi is unchanged.
+
 ---
 
 ## 0.7.1 — 2026-11-29
