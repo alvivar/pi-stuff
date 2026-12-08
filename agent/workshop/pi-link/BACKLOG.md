@@ -24,7 +24,8 @@ Candidates are listed in priority order, ranked by real user and maintenance val
 rather than theoretical edge cases, external-host gaps, or speculative features
 (reprioritized after 0.7.0 and the Pi 1.7.0 / code-review pass). Their `BL-` numbers
 are stable identifiers, not ranks. BL-12 to BL-23 come from the 0.6.1 review, which
-a second reviewer checked independently; BL-24 comes from the 0.7.0 review.
+a second reviewer checked independently; BL-24 comes from the 0.7.0 review,
+and BL-25 from the Pi 1.8.0 API check.
 
 "Isolated probe" below means the real `index.ts` loaded in memory against stubbed
 `ws`, `http` and Pi modules. No live Pi, hub, browser or real socket was used for any
@@ -218,28 +219,9 @@ state by this exit.
 *Constraints:* no fallback to a random name, and no `throw` whose capture by the host
 silently changes the contract.
 
-### BL-22 — Package metadata: host packages and `.npmignore`
-
-**Priority:** 9. **Status:** Open.
-
-`index.ts` imports three packages the host supplies (`@earendil-works/pi-coding-agent`,
-`@earendil-works/pi-tui`, `typebox`) and `package.json` declares none of them; Pi's
-`docs/packages.md` asks for them in `peerDependencies` with a `"*"` range. Loading
-works today because Pi maps those modules. `.npmignore` repeats what the `files`
-allowlist already excludes.
-
-*Outcome sought:* the package metadata matches Pi's package contract, with nothing
-redundant.
-
-*Revisit when:* a release is next prepared.
-
-*Constraints:* check the effect on `npm i -g pi-link` first. Pi suppresses automatic
-peer installation for managed packages, but the global CLI install is plain npm. No
-install or pack was run for this entry.
-
 ### BL-18 — State the Oh My Pi support scope
 
-**Priority:** 10. **Status:** Open; a decision, not code.
+**Priority:** 9. **Status:** Open; a decision, not code.
 
 The code carries two accommodations for Oh My Pi. `loadMode: "essential"` shipped in
 0.5.1 after a real report of the tools not being visible there. `result.isError` in
@@ -259,7 +241,7 @@ This entry does not authorize BL-9 or a call-renderer adapter.
 
 ### BL-9 — OMP compact contract: instructions and completion
 
-**Priority:** 11. **Status:** Open.
+**Priority:** 10. **Status:** Open.
 
 The remote compaction start (`index.ts` ~728) relies on Pi's `compact()`
 contract. Source reading of OMP v18.15.0 (commit 3fedf8d) reports three gaps
@@ -298,7 +280,7 @@ reported source reading, not runtime: none of the three gaps was reproduced.
 
 ### BL-16 — One local rule for "the status changed"
 
-**Priority:** 12. **Status:** Open, optional. A simplification; no defect shown.
+**Priority:** 11. **Status:** Open, optional. A simplification; no defect shown.
 
 Five handlers repeat the same sequence — read the status identity, mutate, compare,
 move `stateSince`, push — and `syncCompactionStatus()` keeps a separate
@@ -318,7 +300,7 @@ stays one status.
 
 ### BL-23 — Small source cleanups
 
-**Priority:** 13. **Status:** Open, optional.
+**Priority:** 12. **Status:** Open, optional.
 
 - `flushInbox()` returns on `!ctx`, a state with no normal producer, and the function
   does not use `ctx`. `getUi()` and `isRuntimeLive()` are a different matter and stay.
@@ -334,6 +316,34 @@ stays one status.
 *Revisit when:* the surrounding code is next touched for another reason.
 
 *Constraints:* behavior-identical. The startup deferral itself stays.
+
+### BL-25 — Show when an extension UI prompt is waiting for the user
+
+**Priority:** 13. **Status:** Open, optional; no workflow need established.
+
+Pi's `ui_prompt_start` / `ui_prompt_end` events have existed since 0.84.4,
+within pi-link's 0.85.0 floor. Pi's extension docs and types describe blocking
+`ctx.ui.select`, `confirm`, `input`, `editor` and `custom` prompts; overlapping
+prompts form one outer waiting span, and notification handlers are best-effort,
+not awaited. pi-link does not observe these events, so a terminal waiting on such
+a prompt can still appear as `thinking` or `tool:<name>`. This is source reading
+from the Pi 1.8.0 API check, not a reproduced coordination failure.
+
+*Outcome sought:* `link_list` and `pi-link --status` can distinguish `waiting`
+for a blocking extension UI prompt from active agent work.
+
+*Revisit when:* a real workflow uses extensions with blocking UI prompts and the
+current status obscures why a terminal is not progressing. Do not add a status
+solely because the events exist.
+
+*Constraints:* this is observation, not prompt answering or remote UI control.
+Check the host's actual blocking-prompt behavior, especially for `custom`, before
+implementation; do not classify every custom screen as waiting. Preserve status
+precedence and restore the underlying activity when the waiting span ends; a
+waiting label is not evidence that compaction is safe. The CLI's
+`isTerminalEntry` in `bin/pi-link.mjs` already accepts arbitrary non-empty status
+strings with the existing `sinceSeconds` field, so `waiting` does not break
+`--status` compatibility or require a new CLI vocabulary check.
 
 ### BL-2 — Remote model / thinking control
 
