@@ -458,6 +458,26 @@ rl.on("line", async (line) => {
 				},
 			},
 		});
+	} else if (msg.method === "session/prompt" && mode === "overflow_actions") {
+		let id = 0;
+		function action(name, file, status = "completed") {
+			send({
+				jsonrpc: "2.0", method: "session/update",
+				params: { sessionId: msg.params.sessionId, update: {
+					sessionUpdate: "tool_call", toolCallId: String(++id), name, status,
+					rawInput: { Path: path.join(process.cwd(), file) },
+				} },
+			});
+		}
+		for (let i = 0; i <= 50; i++) action("write_file", "write-" + i);
+		action("read_file", "write-0"); // Same path, different operation.
+		action("edit_file", "after cap  v2.ts");
+		action("write_file", "write-0"); // Already on a card.
+		action("write_file", "write-50"); // Already in overflow.
+		action("read_file", "failed", "failed");
+		action("write_file", "unfinished", "in_progress");
+		action("run_command", "not-a-file-op");
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
 	} else if (msg.method === "session/prompt" && mode === "action_persistence") {
 		const sid = msg.params.sessionId;
 		// Partial ACP updates: path arrives before kind/name, completion arrives without repeating path
@@ -1636,38 +1656,47 @@ try {
 		assert.equal(relTools[0].filePath, "src/notes.ts");
 		assert.equal(relTools[0].target, "src/notes.ts:5-15");
 
-		// End-to-end persistence check: partial ACP updates retain filePath, failed 64 KiB read drops filePath before appendEntry
-		process.env.FAKE_AGY_MODE = "action_persistence";
-		const mock8p = createMockPi();
-		indexMod.default(mock8p.pi);
-		const cfg8p = mock8p.getProvider().config;
-		await mock8p.handlers.get("session_start")?.({}, {
-			cwd: tmpDir,
-			hasUI: false,
-			sessionManager: { getSessionId: () => "pi-sess-8p", getBranch: () => [], getEntries: () => [] },
-		});
-		let msg8p = null;
-		for await (const ev of cfg8p.streamSimple(cfg8p.models[0], {
-			messages: [{ role: "user", content: "Check partial and failed paths", timestamp: Date.now() }],
-		})) {
-			if (ev.type === "error") throw new Error("stream8p error: " + ev.error?.errorMessage);
-			if (ev.type === "done") msg8p = ev.message;
+		async function runActionSegment(mode) {
+			process.env.FAKE_AGY_MODE = mode;
+			const mock = createMockPi();
+			indexMod.default(mock.pi);
+			const cfg = mock.getProvider().config;
+			await mock.handlers.get("session_start")({}, {
+				cwd: tmpDir, hasUI: false,
+				sessionManager: { getSessionId: () => "pi-sess-8p", getBranch: () => [], getEntries: () => [] },
+			});
+			try {
+				const message = await cfg.streamSimple(cfg.models[0], {
+					messages: [{ role: "user", content: "Check files", timestamp: Date.now() }],
+				}).result();
+				assert.equal(message.stopReason, "stop", message.errorMessage);
+				const actions = mock.events.filter((e) => e.customType === "pi-gravity-actions");
+				assert.equal(actions.length, 1);
+				return { message, data: actions[0].data };
+			} finally {
+				await mock.handlers.get("session_shutdown")();
+			}
 		}
-		assert.ok(msg8p);
-		const persistedActions = mock8p.events.filter((e) => e.kind === "appendEntry" && e.customType === "pi-gravity-actions");
-		assert.equal(persistedActions.length, 1);
-		const persistedTools = persistedActions[0].data.tools;
+
+		const persisted = await runActionSegment("action_persistence");
+		const persistedTools = persisted.data.tools;
 		const partialRec = persistedTools.find((t) => t.id === "partial1");
 		const bigFailRec = persistedTools.find((t) => t.id === "bigfail1");
 		assert.equal(partialRec?.filePath, "src/notes.ts", "Partial ACP update must preserve filePath until completion");
 		assert.ok(bigFailRec && bigFailRec.status === "failed", "Failed tool record must still be persisted for the error card");
 		assert.equal(bigFailRec.filePath, undefined, "Failed tool must omit filePath when persisted");
-		assert.ok(JSON.stringify(persistedActions[0].data).length < 2048, "Persisted actions entry must stay bounded");
-		await mock8p.handlers.get("session_shutdown")?.();
+		assert.ok(JSON.stringify(persisted.data).length < 2048, "Persisted actions entry must stay bounded");
+
+		const overflow = await runActionSegment("overflow_actions");
+		assert.equal(overflow.data.tools.length, 50);
+		assert.equal(overflow.data.totalCount, 58);
+		assert.deepEqual(overflow.data.extraFileOps, {
+			read: ["write-0"], written: ["write-50"], edited: ["after cap  v2.ts"],
+		});
 
 		const pad = "x".repeat(400);
 		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):
-		//   u1 -> a1 (compacted in c1) -> u2 -> act2(retained.ts) -> a2 -> c1(firstKeptEntryId=u2) -> u3 -> act3 -> a3 -> u4 -> act4 -> a4
+		//   u1 -> a1 (compacted in c1) -> u2 -> act2(retained.ts) -> a2 -> c1(firstKeptEntryId=u2) -> u3 -> act3 -> a3 -> overflow turn -> u4 -> act4 -> a4
 		const branchEntries = [
 			{ id: "u1", parentId: null, type: "message", timestamp: "2026-12-08T00:00:01Z", message: { role: "user", content: pad, timestamp: 1 } },
 			{
@@ -1727,7 +1756,10 @@ try {
 				},
 			},
 			{ id: "a3", parentId: "act3", type: "message", timestamp: "2026-12-08T00:00:07Z", message: mkAgyAst(7, pad) },
-			{ id: "u4", parentId: "a3", type: "message", timestamp: "2026-12-08T00:00:08Z", message: { role: "user", content: pad, timestamp: 8 } },
+			{ id: "u-many", parentId: "a3", type: "message", message: { role: "user", content: "Check files", timestamp: 7 } },
+			{ id: "act-many", parentId: "u-many", type: "custom", customType: "pi-gravity-actions", data: overflow.data },
+			{ id: "a-many", parentId: "act-many", type: "message", message: overflow.message },
+			{ id: "u4", parentId: "a-many", type: "message", timestamp: "2026-12-08T00:00:08Z", message: { role: "user", content: pad, timestamp: 8 } },
 			{
 				id: "act4",
 				parentId: "u4",
@@ -1739,7 +1771,7 @@ try {
 			{ id: "a4", parentId: "act4", type: "message", timestamp: "2026-12-08T00:00:09Z", message: mkAgyAst(9, pad) },
 		];
 
-		// Keep only the last turn (u4 + a4, ~200 tokens), so compaction #2 summarizes the retained tail (u2+a2) AND (u3+a3)
+		// Keep only the last turn (u4 + a4, ~200 tokens), so compaction #2 also summarizes the retained tail and the overflow turn
 		const preparation = compactionMod.prepareCompaction(branchEntries, { enabled: true, reserveTokens: 100, keepRecentTokens: 150 });
 		assert.ok(preparation, "prepareCompaction should produce a preparation");
 		assert.equal(preparation.firstKeptEntryId, "u4");
@@ -1750,9 +1782,9 @@ try {
 			preparation,
 		});
 		assert.equal(hookResult, undefined, "Hook must not take over Pi's native compaction");
-		assert.deepEqual([...preparation.fileOps.read].sort(), ["notes/revision:2026", "project  v2/main.ts", "src/a.ts", "src/retained.ts"]);
-		assert.deepEqual([...preparation.fileOps.edited], ["src/b.ts"]);
-		assert.deepEqual([...preparation.fileOps.written], ["src/c.ts"]);
+		assert.deepEqual([...preparation.fileOps.read].sort(), ["notes/revision:2026", "project  v2/main.ts", "src/a.ts", "src/retained.ts", "write-0"]);
+		assert.deepEqual(preparation.fileOps.edited, new Set(["src/b.ts", "after cap  v2.ts"]));
+		assert.deepEqual(preparation.fileOps.written, new Set(["src/c.ts", ...Array.from({ length: 51 }, (_, i) => `write-${i}`)]));
 		console.log("TEST_8_COMPACTION_FILE_OPS_OK");
 	}
 

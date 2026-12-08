@@ -34,6 +34,7 @@ import {
 	buildPromptPlan,
 	collectBranchAgyActions,
 	collectCompactionAgyFileOps,
+	collectExtraFileOps,
 	getAgyFileOpKind,
 	injectAgyActionsForHandoff,
 	resolveBranchSyncState,
@@ -752,6 +753,7 @@ export default function (pi: ExtensionAPI) {
 		pi.appendEntry<AgyActionsEntryData>(ACTIONS_ENTRY_TYPE, {
 			assistantTimestamp,
 			tools: persistedTools,
+			extraFileOps: collectExtraFileOps(toFlush, persistedTools.length),
 			totalCount: toFlush.length,
 			durationMs: Math.max(0, Date.now() - turn.startedAt),
 		});

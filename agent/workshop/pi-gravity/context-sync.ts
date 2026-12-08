@@ -53,6 +53,8 @@ export interface AgyToolRecord {
 export interface AgyActionsEntryData {
 	assistantTimestamp: number;
 	tools: AgyToolRecord[];
+	// Successful paths not already represented by a stored card of the same operation kind.
+	extraFileOps?: Partial<Record<keyof CompactionFileOpsLike, string[]>>;
 	totalCount?: number;
 	durationMs?: number;
 }
@@ -368,13 +370,30 @@ export interface CompactionFileOpsLike {
  * Classify a completed, successful agy tool record into Pi's compaction file operation kind,
  * or `undefined` if failed, unfinished, or not a file read/write/edit tool.
  */
-export function getAgyFileOpKind(tool: AgyToolRecord): "read" | "write" | "edit" | undefined {
+export function getAgyFileOpKind(tool: AgyToolRecord): keyof CompactionFileOpsLike | undefined {
 	const succeeded = tool.status === "completed" && (tool.exitCode === undefined || tool.exitCode === 0);
 	if (!succeeded) return undefined;
-	if (tool.name === "write_file") return "write";
-	if (tool.kind === "edit" || tool.name === "edit_file") return "edit";
+	if (tool.name === "write_file") return "written";
+	if (tool.kind === "edit" || tool.name === "edit_file") return "edited";
 	if (tool.kind === "read" || tool.name === "read_file") return "read";
 	return undefined;
+}
+
+export function collectExtraFileOps(tools: readonly AgyToolRecord[], storedCount: number): AgyActionsEntryData["extraFileOps"] {
+	if (tools.length <= storedCount) return undefined;
+	const seen: CompactionFileOpsLike = { read: new Set(), written: new Set(), edited: new Set() };
+	let extra: AgyActionsEntryData["extraFileOps"];
+	for (const [i, tool] of tools.entries()) {
+		const op = getAgyFileOpKind(tool);
+		const path = tool.filePath;
+		if (!op || !path || seen[op].has(path)) continue;
+		seen[op].add(path);
+		if (i >= storedCount) {
+			extra ??= {};
+			(extra[op] ??= []).push(path);
+		}
+	}
+	return extra;
 }
 
 /**
@@ -403,9 +422,10 @@ export function collectCompactionAgyFileOps(
 		for (const tool of data.tools) {
 			const op = getAgyFileOpKind(tool);
 			if (!op || typeof tool.filePath !== "string" || !tool.filePath) continue;
-			if (op === "write") fileOps.written.add(tool.filePath);
-			else if (op === "edit") fileOps.edited.add(tool.filePath);
-			else fileOps.read.add(tool.filePath);
+			fileOps[op].add(tool.filePath);
+		}
+		for (const op of ["read", "written", "edited"] as const) {
+			for (const path of data.extraFileOps?.[op] ?? []) fileOps[op].add(path);
 		}
 	}
 }
