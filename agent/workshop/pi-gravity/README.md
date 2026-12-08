@@ -60,6 +60,7 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 
 - `agy`'s live window occupancy (`usage_update.used`) is reported to Pi's context meter, so auto-compaction in `agy` lowers Pi's meter automatically instead of triggering duplicate compaction.
 - On multi-round turns where `agy`'s cumulative prompt tokens exceed current window occupancy, `pi-gravity` aligns the assistant message's prompt buckets with `usage_update.used` (so Pi's overflow detector never misfires) and records the remaining multi-round delta via Pi's `pi.appendUsage()` so footer and `/session` token totals stay exact.
+- Reference API-equivalent costs (and model context/output limits) are inherited automatically from Pi's own model catalog (`google` / `anthropic` / `openai`) and calculated via `calculateCost()`, so Pi's footer, `/session`, and compaction cost notices reflect estimated API cost without maintaining hardcoded price tables.
 - Pi's `/compact` and `/tree` branch summaries run as isolated one-off summary calls (Pi extension tools are omitted, the prompt instructs `agy` not to invoke its native tools on a best-effort basis, the temporary ACP session is closed immediately, and sync state is untouched). On the next chat turn, `agy` starts a fresh session seeded with Pi's pinned summary.
 - `/agy-usage` runs `agy usage --json` in the background and prints your remaining 5-hour and weekly quota bars and reset timers directly in Pi without consuming tokens or starting a conversation.
 
@@ -70,7 +71,7 @@ Pi remains the source of truth for the conversation tree. After each `agy` turn,
 - **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run by `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
 - **Pi's system prompt and `<available_skills>` are not injected yet:** `agy` uses its own system prompt and skills. CLI-based Pi skills (like `pi-dock`) can still be invoked by `agy`'s shell once referenced or registered under `~/.gemini/config/skills/`.
 - **Single active turn per Pi process:** concurrent `agy` streams in one Pi process are not supported.
-- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows in its catalog, so `refreshModels` pairs live model IDs with prefix-based window defaults (`1M` default/Gemini, `200K` Claude, `128K` GPT) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
+- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows or pricing in its catalog, so `refreshModels` pairs live model IDs with Pi's reference model catalog (falling back to prefix defaults for unknown models) and caches the catalog for 24h in `~/.pi/agent/models-store.json` using an isolated ephemeral `agy` process (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
 
 ---
 

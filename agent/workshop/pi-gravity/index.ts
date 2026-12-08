@@ -9,6 +9,7 @@ import {
 	type Api,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
+	calculateCost,
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
 	getCurrentTools,
@@ -22,6 +23,7 @@ import {
 	type ToolResultMessage,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AcpClient, resolveAgyBinary } from "./acp-client.ts";
 import {
@@ -115,17 +117,50 @@ interface ActiveTurn {
 
 const DEFAULT_CATALOG: ModelCatalogEntry[] = [
 	{ id: "gemini-4-neon", name: "Gemini 4 Neon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high", "xhigh"] },
-	{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", contextWindow: 1_048_576, maxTokens: 32_768, thoughtLevels: ["low", "medium", "high"] },
 	{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: ["low", "medium", "high", "xhigh"] },
 	{ id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
-	{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
-	{ id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", contextWindow: 1_048_576, maxTokens: 65_536, thoughtLevels: [] },
-	{ id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 200_000, maxTokens: 64_000, thoughtLevels: ["low", "medium", "high"] },
-	{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", contextWindow: 200_000, maxTokens: 64_000, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", contextWindow: 1_048_576, maxTokens: 32_768, thoughtLevels: [] },
+	{ id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", contextWindow: 1_048_576, maxTokens: 32_768, thoughtLevels: [] },
+	{ id: "claude-opus-5-5", name: "Claude Opus 5.5", contextWindow: 1_000_000, maxTokens: 128_000, thoughtLevels: ["low", "medium", "high"] },
+	{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", contextWindow: 1_000_000, maxTokens: 128_000, thoughtLevels: ["low", "medium", "high"] },
 ];
 
+const REFERENCE_PROVIDERS = ["google", "anthropic", "openai"] as const;
+const REFERENCE_MODEL_ALIASES: Record<string, string> = {
+	"gemini-pro-orchestrator-neon": "gemini-4-neon",
+	"gemini-pro-orchestrator": "gemini-4-carbon",
+	"gemini-pro-orchestrator-argon": "gemini-4-argon",
+};
+
+const BUILTIN_REFERENCE_MODELS: ReadonlyMap<string, Model<Api>> = (() => {
+	const map = new Map<string, Model<Api>>();
+	for (const provider of REFERENCE_PROVIDERS) {
+		for (const model of getBuiltinModels(provider)) {
+			if (!map.has(model.id)) map.set(model.id, model);
+		}
+	}
+	return map;
+})();
+
+export function resolveReferenceModel(
+	modelId: string,
+	registryModels?: readonly Model<Api>[],
+): Model<Api> | undefined {
+	const targetId = REFERENCE_MODEL_ALIASES[modelId] ?? modelId;
+	if (registryModels) {
+		for (const provider of REFERENCE_PROVIDERS) {
+			const match = registryModels.find((m) => m.provider === provider && m.id === targetId);
+			if (match) return match;
+		}
+		const fallback = registryModels.find((m) => m.provider !== PROVIDER_NAME && m.id === targetId);
+		if (fallback) return fallback;
+	}
+	return BUILTIN_REFERENCE_MODELS.get(targetId);
+}
+
 function guessWindow(modelId: string): { contextWindow: number; maxTokens: number } {
-	if (modelId.startsWith("claude-")) return { contextWindow: 200_000, maxTokens: 64_000 };
+	if (modelId.startsWith("claude-")) return { contextWindow: 1_000_000, maxTokens: 128_000 };
 	if (modelId.startsWith("gpt-")) return { contextWindow: 128_000, maxTokens: 32_768 };
 	return { contextWindow: 1_048_576, maxTokens: 65_536 };
 }
@@ -142,7 +177,8 @@ function buildThinkingLevelMap(levels: AcpThoughtLevel[]): Model<Api>["thinkingL
 	};
 }
 
-function toModel(entry: ModelCatalogEntry): Model<Api> {
+function toModel(entry: ModelCatalogEntry, registryModels?: readonly Model<Api>[]): Model<Api> {
+	const ref = resolveReferenceModel(entry.id, registryModels);
 	const thinkingLevelMap = buildThinkingLevelMap(entry.thoughtLevels);
 	return {
 		type: "chat",
@@ -154,13 +190,13 @@ function toModel(entry: ModelCatalogEntry): Model<Api> {
 		reasoning: entry.thoughtLevels.length > 0,
 		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		input: ["text", "image"],
-		cost: ZERO_COST,
-		contextWindow: entry.contextWindow,
-		maxTokens: entry.maxTokens,
+		cost: ref?.cost ?? ZERO_COST,
+		contextWindow: ref?.contextWindow ?? entry.contextWindow,
+		maxTokens: ref?.maxTokens ?? entry.maxTokens,
 	};
 }
 
-const DEFAULT_MODELS: Model<Api>[] = DEFAULT_CATALOG.map(toModel);
+const DEFAULT_MODELS: Model<Api>[] = DEFAULT_CATALOG.map((entry) => toModel(entry));
 
 function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] | undefined {
 	const configOptions: any[] = Array.isArray(res?.configOptions) ? res.configOptions : [];
@@ -181,7 +217,10 @@ function parseCatalogFromSessionResult(res: any): ModelCatalogEntry[] | undefine
 	return entries;
 }
 
-export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined): Model<Api>[] {
+export function fromStoredModels(
+	stored: Readonly<ModelsStoreEntry> | undefined,
+	registryModels?: readonly Model<Api>[],
+): Model<Api>[] {
 	if (!stored?.models?.length) return [];
 	const models: Model<Api>[] = [];
 	for (const m of stored.models) {
@@ -191,7 +230,10 @@ export function fromStoredModels(stored: Readonly<ModelsStoreEntry> | undefined)
 		// Ignore cached models written by a different extension/API under the same provider key.
 		if (chat.api !== API_NAME) continue;
 		if (!chat.id || typeof chat.contextWindow !== "number" || typeof chat.maxTokens !== "number") continue;
-		models.push(chat);
+		const ref = resolveReferenceModel(chat.id, registryModels);
+		models.push(
+			ref ? { ...chat, cost: ref.cost, contextWindow: ref.contextWindow, maxTokens: ref.maxTokens } : chat,
+		);
 	}
 	return models;
 }
@@ -230,6 +272,45 @@ function toNonNegInt(value: unknown): number {
 }
 
 /**
+ * Populate `usage.cost` from `model.cost`. When `tierPromptTokens` is provided for a multi-round
+ * aggregate (`extraUsage` or paused-cancel `fullUsage`), select any input-size pricing tier from
+ * single-round window occupancy rather than the summed multi-round total.
+ */
+export function priceAgyUsage(
+	usage: AssistantMessage["usage"],
+	model: Model<Api>,
+	tierPromptTokens?: number,
+): AssistantMessage["usage"] {
+	const tiers = model.cost.tiers;
+	if (tierPromptTokens !== undefined && tiers && tiers.length > 0) {
+		let rates: Pick<Model<Api>["cost"], "input" | "output" | "cacheRead" | "cacheWrite" | "imageOutput"> = model.cost;
+		let matchedThreshold = -1;
+		for (const tier of tiers) {
+			if (tierPromptTokens > tier.inputTokensAbove && tier.inputTokensAbove > matchedThreshold) {
+				rates = tier;
+				matchedThreshold = tier.inputTokensAbove;
+			}
+		}
+		calculateCost(
+			{
+				...model,
+				cost: {
+					input: rates.input,
+					output: rates.output,
+					cacheRead: rates.cacheRead,
+					cacheWrite: rates.cacheWrite,
+					...(rates.imageOutput !== undefined ? { imageOutput: rates.imageOutput } : {}),
+				},
+			},
+			usage,
+		);
+		return usage;
+	}
+	calculateCost(model, usage);
+	return usage;
+}
+
+/**
  * Split agy's session/prompt usage into:
  *  - `usage`: window-occupancy-aligned usage attached to the AssistantMessage so Pi's
  *    silent-overflow check (input + cacheRead > contextWindow) and cache-miss stats reflect
@@ -240,6 +321,7 @@ function toNonNegInt(value: unknown): number {
 export function splitAgyUsage(
 	rawUsage: any,
 	contextUsed?: number,
+	model?: Model<Api>,
 ): { usage: AssistantMessage["usage"]; extraUsage?: AssistantMessage["usage"] } {
 	const u = rawUsage ?? {};
 	const rawInput = toNonNegInt(u.inputTokens);
@@ -275,17 +357,19 @@ export function splitAgyUsage(
 	}
 
 	const totalTokens = used > 0 ? used : toNonNegInt(u.totalTokens) || rawPrompt + output;
-	return {
-		usage: {
-			input,
-			output,
-			cacheRead,
-			cacheWrite,
-			totalTokens,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-		extraUsage,
+	const usage: AssistantMessage["usage"] = {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
+	if (model) {
+		priceAgyUsage(usage, model);
+		if (extraUsage) priceAgyUsage(extraUsage, model, input + cacheRead + cacheWrite);
+	}
+	return { usage, extraUsage };
 }
 
 export function normalizeAgyUsage(rawUsage: any, contextUsed?: number): AssistantMessage["usage"] {
@@ -1102,6 +1186,7 @@ export default function (pi: ExtensionAPI) {
 					if (!shuttingDown && res?.usage) {
 						const fullUsage = splitAgyUsage(res.usage).usage;
 						if (fullUsage.input + fullUsage.output + fullUsage.cacheRead + fullUsage.cacheWrite > 0) {
+							priceAgyUsage(fullUsage, model, turn.contextUsed);
 							try {
 								pi.appendUsage({
 									kind: USAGE_KIND,
@@ -1122,7 +1207,7 @@ export default function (pi: ExtensionAPI) {
 
 				closeOpenBlock(turn);
 
-				const { usage, extraUsage } = splitAgyUsage(res?.usage, turn.contextUsed);
+				const { usage, extraUsage } = splitAgyUsage(res?.usage, turn.contextUsed, model);
 				finalOutput.usage = usage;
 
 				if (extraUsage) {
@@ -1190,7 +1275,10 @@ export default function (pi: ExtensionAPI) {
 		return stream;
 	}
 
-	async function fetchLiveCatalog(signal: AbortSignal): Promise<Model<Api>[]> {
+	async function fetchLiveCatalog(
+		signal: AbortSignal,
+		registryModels?: readonly Model<Api>[],
+	): Promise<Model<Api>[]> {
 		const cwd = activeCtx?.cwd ?? process.cwd();
 		// Isolated ephemeral process per refresh generation (Pi replaces prior generations by aborting signal).
 		const ephemeral = new AcpClient(resolveAgyBinary(), [...ACP_ARGS], cwd);
@@ -1203,7 +1291,7 @@ export default function (pi: ExtensionAPI) {
 			const res: any = await ephemeral.request("session/new", { cwd, mcpServers: [] });
 			const parsed = parseCatalogFromSessionResult(res);
 			if (!parsed) throw new Error("agy session/new did not return a valid model catalog");
-			return parsed.map(toModel);
+			return parsed.map((entry) => toModel(entry, registryModels));
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 			activeRefreshClients.delete(ephemeral);
@@ -1219,12 +1307,13 @@ export default function (pi: ExtensionAPI) {
 		api: API_NAME,
 		models: DEFAULT_MODELS,
 		async refreshModels(context: RefreshModelsContext) {
-			const storedModels = fromStoredModels(context.stored);
+			const registryModels = activeCtx?.modelRegistry?.getAll();
+			const storedModels = fromStoredModels(context.stored, registryModels);
 			const fallback = storedModels.length > 0 ? storedModels : DEFAULT_MODELS;
 			if (shuttingDown || !context.allowNetwork || context.signal.aborted) return fallback;
 			if (!context.force && storedModels.length > 0 && isCatalogFresh(context.stored)) return storedModels;
 
-			const fetched = await fetchLiveCatalog(context.signal);
+			const fetched = await fetchLiveCatalog(context.signal, registryModels);
 			if (shuttingDown || context.signal.aborted) return fallback;
 
 			await context.publish({

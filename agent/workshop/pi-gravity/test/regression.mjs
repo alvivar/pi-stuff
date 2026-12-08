@@ -36,6 +36,7 @@ const jiti = createJiti(import.meta.url, {
 	moduleCache: false,
 	alias: {
 		"@earendil-works/pi-ai": path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js"),
+		"@earendil-works/pi-ai/providers/all": path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "providers", "all.js"),
 		"@earendil-works/pi-tui": path.join(PI_NM, "@earendil-works", "pi-tui", "dist", "index.js"),
 		"@earendil-works/pi-coding-agent": path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "index.js"),
 	},
@@ -599,6 +600,45 @@ try {
 		const { config } = getProvider();
 		assert.equal(config.api, "pi-gravity-acp");
 
+		// Default catalog inherits reference pricing & windows from Pi's built-in provider catalogs
+		const neonDefault = config.models.find((m) => m.id === "gemini-4-neon");
+		const claudeDefault = config.models.find((m) => m.id === "claude-sonnet-5-5");
+		const orchDefault = config.models.find((m) => m.id === "gemini-pro-orchestrator-neon");
+		assert.ok(neonDefault && neonDefault.cost.input === 3 && neonDefault.cost.output === 15 && neonDefault.cost.cacheRead === 0.15);
+		assert.ok(claudeDefault && claudeDefault.cost.input === 2 && claudeDefault.contextWindow === 1_000_000 && claudeDefault.maxTokens === 128_000);
+		assert.ok(orchDefault && orchDefault.cost.input === neonDefault.cost.input);
+
+		// Cached zero-cost / legacy-window models in models-store.json are hydrated immediately
+		const hydratedStored = indexMod.fromStoredModels({
+			checkedAt: Date.now(),
+			models: [
+				{
+					type: "chat",
+					id: "claude-sonnet-5-5",
+					name: "Claude Sonnet 5.5",
+					api: "pi-gravity-acp",
+					provider: "agy",
+					baseUrl: "acp://pi-gravity",
+					reasoning: true,
+					input: ["text", "image"],
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: 200_000,
+					maxTokens: 64_000,
+				},
+			],
+		});
+		assert.equal(hydratedStored.length, 1);
+		assert.equal(hydratedStored[0].cost.input, 2);
+		assert.equal(hydratedStored[0].contextWindow, 1_000_000);
+		assert.equal(hydratedStored[0].maxTokens, 128_000);
+
+		// Runtime modelRegistry entries override static builtins when provided
+		const overriddenStored = indexMod.fromStoredModels(
+			{ checkedAt: Date.now(), models: hydratedStored },
+			[{ ...claudeDefault, provider: "anthropic", cost: { input: 9, output: 45, cacheRead: 0.9, cacheWrite: 11 } }],
+		);
+		assert.equal(overriddenStored[0].cost.input, 9);
+
 		// Foreign API entries cached under the same "agy" provider key must be ignored
 		const foreign = indexMod.fromStoredModels({
 			checkedAt: Date.now(),
@@ -945,6 +985,31 @@ try {
 		assert.equal(doneMsg.usage.input + usageRecords[0].record.usage.input, 169175);
 		assert.equal(doneMsg.usage.cacheRead + usageRecords[0].record.usage.cacheRead, 3401021);
 		assert.equal(usageRecords[0].record.usage.output, 0);
+		// Verify API-equivalent cost calculation on both message usage and extraUsage
+		const expectedTotalCost = (169175 * 3 + 53990 * 15 + 3401021 * 0.15) / 1_000_000;
+		const actualTotalCost = doneMsg.usage.cost.total + usageRecords[0].record.usage.cost.total;
+		assert.ok(Math.abs(actualTotalCost - expectedTotalCost) < 1e-6, `Expected cost ~${expectedTotalCost}, got ${actualTotalCost}`);
+
+		// Tiered model: multi-round extraUsage must be priced at single-round occupancy tier, not summed multi-round tier
+		const tieredModel = {
+			...model,
+			cost: {
+				input: 2,
+				output: 12,
+				cacheRead: 0.2,
+				cacheWrite: 0,
+				tiers: [{ inputTokensAbove: 200_000, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 0 }],
+			},
+		};
+		const tieredSplit = indexMod.splitAgyUsage(
+			{ inputTokens: 100_000, outputTokens: 1_000, cachedReadTokens: 900_000, cachedWriteTokens: 0 },
+			150_000,
+			tieredModel,
+		);
+		assert.ok(tieredSplit.extraUsage);
+		const expectedTieredCost = (100_000 * 2 + 1_000 * 12 + 900_000 * 0.2) / 1_000_000;
+		const actualTieredCost = tieredSplit.usage.cost.total + tieredSplit.extraUsage.cost.total;
+		assert.ok(Math.abs(actualTieredCost - expectedTieredCost) < 1e-6, `Tiered cost must stay on base tier: ${actualTieredCost} vs ${expectedTieredCost}`);
 		// Verify --disable-telemetry was passed to agy acp spawns
 		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
@@ -1021,6 +1086,8 @@ try {
 		assert.equal(pausedUsageRecords[0].record.usage.output, 20);
 		assert.equal(pausedUsageRecords[0].record.usage.cacheRead, 300);
 		assert.equal(pausedUsageRecords[0].record.usage.totalTokens, 1320);
+		const expectedPausedCost = (1000 * 3 + 20 * 15 + 300 * 0.15) / 1_000_000;
+		assert.ok(Math.abs(pausedUsageRecords[0].record.usage.cost.total - expectedPausedCost) < 1e-9);
 		await mock5c.handlers.get("session_shutdown")?.();
 
 		// If appendUsage throws during paused cancel, surface a warning notification instead of dropping it silently
