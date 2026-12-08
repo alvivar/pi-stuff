@@ -1035,7 +1035,8 @@ try {
 		assert.equal(doneMsg.usage.cacheRead + usageRecords[0].record.usage.cacheRead, 3401021);
 		assert.equal(usageRecords[0].record.usage.output, 0);
 		// Verify API-equivalent cost calculation on both message usage and extraUsage
-		const expectedTotalCost = (169175 * 3 + 53990 * 15 + 3401021 * 0.15) / 1_000_000;
+		const expectedTotalCost =
+			(169175 * model.cost.input + 53990 * model.cost.output + 3401021 * model.cost.cacheRead) / 1_000_000;
 		const actualTotalCost = doneMsg.usage.cost.total + usageRecords[0].record.usage.cost.total;
 		assert.ok(Math.abs(actualTotalCost - expectedTotalCost) < 1e-6, `Expected cost ~${expectedTotalCost}, got ${actualTotalCost}`);
 
@@ -1059,6 +1060,28 @@ try {
 		const expectedTieredCost = (100_000 * 2 + 1_000 * 12 + 900_000 * 0.2) / 1_000_000;
 		const actualTieredCost = tieredSplit.usage.cost.total + tieredSplit.extraUsage.cost.total;
 		assert.ok(Math.abs(actualTieredCost - expectedTieredCost) < 1e-6, `Tiered cost must stay on base tier: ${actualTieredCost} vs ${expectedTieredCost}`);
+
+		// Tier boundary rounding: used = 200_001 with two 300k buckets floors visible sum to 200_000,
+		// yet tier selection must use reported contextUsed (200_001 > 200_000) consistently across message, delta, and cancel.
+		const boundaryModel = {
+			...model,
+			cost: {
+				input: 1,
+				output: 1,
+				cacheRead: 1,
+				cacheWrite: 0,
+				tiers: [{ inputTokensAbove: 200_000, input: 2, output: 2, cacheRead: 2, cacheWrite: 0 }],
+			},
+		};
+		const boundarySplit = indexMod.splitAgyUsage(
+			{ inputTokens: 300_000, outputTokens: 0, cachedReadTokens: 300_000, cachedWriteTokens: 0 },
+			200_001,
+			boundaryModel,
+		);
+		assert.equal(boundarySplit.usage.input + boundarySplit.usage.cacheRead, 200_000);
+		assert.ok(boundarySplit.extraUsage);
+		const boundaryTotalCost = boundarySplit.usage.cost.total + boundarySplit.extraUsage.cost.total;
+		assert.ok(Math.abs(boundaryTotalCost - 1.2) < 1e-6, `Expected high-tier cost 1.2, got ${boundaryTotalCost}`);
 		// Verify --disable-telemetry was passed to agy acp spawns
 		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
@@ -1135,7 +1158,8 @@ try {
 		assert.equal(pausedUsageRecords[0].record.usage.output, 20);
 		assert.equal(pausedUsageRecords[0].record.usage.cacheRead, 300);
 		assert.equal(pausedUsageRecords[0].record.usage.totalTokens, 1320);
-		const expectedPausedCost = (1000 * 3 + 20 * 15 + 300 * 0.15) / 1_000_000;
+		const expectedPausedCost =
+			(1000 * model5c.cost.input + 20 * model5c.cost.output + 300 * model5c.cost.cacheRead) / 1_000_000;
 		assert.ok(Math.abs(pausedUsageRecords[0].record.usage.cost.total - expectedPausedCost) < 1e-9);
 		await mock5c.handlers.get("session_shutdown")?.();
 

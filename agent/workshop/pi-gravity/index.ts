@@ -367,8 +367,9 @@ export function splitAgyUsage(
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
 	if (model) {
-		priceAgyUsage(usage, model);
-		if (extraUsage) priceAgyUsage(extraUsage, model, input + cacheRead + cacheWrite);
+		const tierPromptTokens = used > 0 ? used : undefined;
+		priceAgyUsage(usage, model, tierPromptTokens);
+		if (extraUsage) priceAgyUsage(extraUsage, model, tierPromptTokens);
 	}
 	return { usage, extraUsage };
 }
