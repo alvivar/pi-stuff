@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "typeRoots": [
+      "C:/Users/andre/.pi/agent/workshop/pi-sub/node_modules/@types"
+    ],
+    "paths": {
+      "@earendil-works/pi-ai": [
+        "C:/Users/andre/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-ai/dist/index.d.ts"
+      ],
+      "@earendil-works/pi-ai/providers/all": [
+        "C:/Users/andre/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-ai/dist/providers/all.d.ts"
+      ],
+      "@earendil-works/pi-tui": [
+        "C:/Users/andre/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-tui/dist/index.d.ts"
+      ],
+      "@earendil-works/pi-coding-agent": [
+        "C:/Users/andre/.pi/agent/install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "../*.ts"
+  ]
+}
