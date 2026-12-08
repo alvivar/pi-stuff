@@ -6,11 +6,11 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ---
 
-## Unreleased
+## 0.7.2 — 2026-12-07
 
-### Added
+### Fixed
 
-- **Left-click received link messages to expand or collapse them.** Click the content or hint of a message exceeding the six-row preview; padding and double/triple clicks are left alone. The toggle is local until Ctrl+O applies the global expansion state or the host rebuilds the message. Hosts or modes without mouse support keep the existing keyboard behavior.
+- **Received link messages now expand and collapse on click, like other expandable messages in Pi.** Left-click the content or hint of a message exceeding the six-row preview; padding and double/triple clicks are left alone. The toggle is local until Ctrl+O applies the global expansion state or the host rebuilds the message. Hosts or modes without mouse support keep the existing keyboard behavior.
 
 ### Changed
 
@@ -24,9 +24,7 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Changed
 
-- **Cleaner, more consistent extension notifications.** The double-failure startup/reconnect warning now reads `Could not join or host the link on :<port> (<reason>); retrying...`, summarizing `EADDRINUSE` as `port is in use` and `EACCES` as `permission denied` while keeping the raw error message for other listen errors. Hub error notifications drop the redundant `Link: ` prefix, `/link-name` on a client reads `Reconnecting; requesting "<name>"...`, and `/link-name` with no argument or session name reads `No session name set (current name: "<name>"); use /link-name <name>`. The `link_compact` result drops its trailing period: `Compact request sent to "<name>" [<id>]; the result will arrive as a link notification`.
-
-- **Refreshed npm package description and keywords.** The description now reads `Inter-agent messaging and multi-agent coordination across multiple Pi terminals over a local WebSocket link.`, and the keywords add `pi-extension`, `inter-agent`, `inter-terminal`, `messaging` and `coordination`.
+- **Cleaner, more consistent extension notifications.** The double-failure startup/reconnect warning now reads `Could not join or host the link on :<port> (<reason>); retrying...`, summarizing `EADDRINUSE` as `port is in use` and `EACCES` as `permission denied` while keeping the raw error message for other listen errors. Hub error notifications drop the redundant `Link: ` prefix, `/link-name` on a client reads `Reconnecting; requesting "<name>"...`, and `/link-name` with no argument or session name reads `No session name set (current name: "<name>"); use /link-name <name>`.
 
 ### Fixed
 
