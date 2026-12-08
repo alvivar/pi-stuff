@@ -353,6 +353,7 @@ rl.on("line", async (line) => {
 		});
 	} else if (msg.method === "session/close") {
 		fs.appendFileSync(countFile, "session/close:" + mode + "\\n");
+		if (mode === "hang_close") return;
 		send({ jsonrpc: "2.0", id: msg.id, result: {} });
 	} else if (msg.method === "session/set_config_option") {
 		if (mode === "stale_32002" && msg.params?.sessionId === "sess-1" && !staleTriggered) {
@@ -706,8 +707,26 @@ try {
 		const afterHangRes = await models1.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
 		assert.equal(afterHangRes.errors.size, 0);
 		assert.ok(models1.getModel("agy", "gemini-5-test"));
+		assert.ok(readLogLines().includes("session/close:catalog"), "Ephemeral catalog refresh must close its session");
 		const pkgVersion = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "package.json"), "utf8")).version;
 		assert.ok(readLogLines().includes(`clientVersion:${pkgVersion}`), "ACP clientInfo.version must match package.json");
+
+		// Stalled session/close after a valid session/new must abort cleanly and never hang the refresh
+		process.env.FAKE_AGY_MODE = "hang_close";
+		const hangCloseCtrl = new AbortController();
+		const hangClosePromise = models1.refresh({ allowNetwork: true, force: true, providers: ["agy"], signal: hangCloseCtrl.signal });
+		await waitForLog("session/close:hang_close");
+		hangCloseCtrl.abort();
+		const hangCloseRes = await hangClosePromise;
+		assert.equal(hangCloseRes.aborted, true);
+		assert.equal(hangCloseRes.errors.size, 0);
+
+		// Stalled session/close without abort must still return the valid catalog promptly (bounded close timeout)
+		const boundedStart = Date.now();
+		const boundedRes = await models1.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
+		assert.equal(boundedRes.errors.size, 0);
+		assert.ok(models1.getModel("agy", "gemini-5-test"));
+		assert.ok(Date.now() - boundedStart < 3000, "Catalog refresh must not hang indefinitely on stalled session/close");
 
 		// Aborted refresh must never pollute subsequent offline fallback
 		const mockAbort = createMockPi();

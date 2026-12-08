@@ -52,6 +52,7 @@ const BASE_URL = "acp://pi-gravity";
 const ACP_ARGS = ["acp", "--dangerously-skip-permissions", "--disable-telemetry"];
 const ACP_NOT_FOUND_CODE = -32002;
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
+const CATALOG_CLOSE_TIMEOUT_MS = 1_000;
 const SYNC_ENTRY_TYPE = "pi-gravity-sync";
 const ACTIONS_ENTRY_TYPE = "pi-gravity-actions";
 const USAGE_KIND = "agy_rounds";
@@ -1285,14 +1286,27 @@ export default function (pi: ExtensionAPI) {
 		activeRefreshClients.add(ephemeral);
 		const onAbort = () => ephemeral.kill();
 		signal.addEventListener("abort", onAbort, { once: true });
+		let sid: string | undefined;
 		try {
 			await ephemeral.start();
 			// ACP has no standalone models/list endpoint; models are returned by session/new.
 			const res: any = await ephemeral.request("session/new", { cwd, mcpServers: [] });
+			sid = typeof res?.sessionId === "string" ? res.sessionId : undefined;
 			const parsed = parseCatalogFromSessionResult(res);
 			if (!parsed) throw new Error("agy session/new did not return a valid model catalog");
 			return parsed.map((entry) => toModel(entry, registryModels));
 		} finally {
+			if (sid && ephemeral.isAlive && !signal.aborted) {
+				// Best-effort bounded close before killing the ephemeral process; never hang a valid catalog.
+				let closeTimer: ReturnType<typeof setTimeout> | undefined;
+				await Promise.race([
+					ephemeral.request("session/close", { sessionId: sid }).catch(() => {}),
+					new Promise<void>((resolve) => {
+						closeTimer = setTimeout(resolve, CATALOG_CLOSE_TIMEOUT_MS);
+					}),
+				]);
+				if (closeTimer) clearTimeout(closeTimer);
+			}
 			signal.removeEventListener("abort", onAbort);
 			activeRefreshClients.delete(ephemeral);
 			ephemeral.kill();
