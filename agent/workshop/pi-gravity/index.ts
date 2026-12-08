@@ -726,13 +726,16 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	function warn(message: string): void {
+		if (activeCtx?.hasUI) activeCtx.ui.notify(message, "warning");
+		else process.stderr.write(`[pi-gravity] ${message}\n`);
+	}
+
 	function recordUsage(modelId: string, usage: AssistantMessage["usage"], description: string): void {
 		try {
 			pi.appendUsage({ kind: USAGE_KIND, provider: PROVIDER_NAME, model: modelId, usage });
 		} catch (err) {
-			const warning = `Failed to record ${description}: ${err instanceof Error ? err.message : String(err)}`;
-			if (activeCtx?.hasUI) activeCtx.ui.notify(warning, "warning");
-			else process.stderr.write(`[pi-gravity] ${warning}\n`);
+			warn(`Failed to record ${description}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
@@ -962,18 +965,26 @@ export default function (pi: ExtensionAPI) {
 				if (caps.loadSession) {
 					attempts.push(["session/load", { sessionId: syncState.sessionId, cwd, mcpServers }]);
 				}
+				const unexpectedErrors: string[] = [];
+				let sessionMissing = false;
 				for (const [method, params] of attempts) {
 					try {
 						replaying = true;
 						const res: any = await c.request(method, params, signal);
 						updateSessionConfig(syncState.sessionId, res?.configOptions, mcpKey);
 						return { sessionId: syncState.sessionId, resumed: true };
-					} catch (err) {
+					} catch (err: any) {
 						if (signal?.aborted) throw err;
-						// Try the next method or fall through to a fresh session.
+						if (err?.code === ACP_NOT_FOUND_CODE) sessionMissing = true;
+						else unexpectedErrors.push(err instanceof Error ? err.message : String(err));
 					} finally {
 						replaying = false;
 					}
+				}
+				// agy can fail resume generically for a missing session. If either method confirms
+				// not-found, starting fresh is expected; suppress the other method’s error too.
+				if (!sessionMissing && unexpectedErrors.length > 0) {
+					warn(`Could not restore the agy session; starting a fresh session with branch history. ${unexpectedErrors.join("; ")}`);
 				}
 			}
 		}

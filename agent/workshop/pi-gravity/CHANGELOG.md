@@ -3,7 +3,12 @@
 ## 0.3.0 — Unreleased
 
 - Reference API-equivalent pricing and model limits: `agy/*` models inherit `cost`, `contextWindow`, and `maxTokens` from Pi's model registry (including user overrides) and built-in `google` / `anthropic` / `openai` reference models, updating footer, `/session`, and compaction cost totals via `calculateCost()`. On multi-round turns with tiered input pricing, tiers are selected from single-round context occupancy (`usage_update.used`) rather than the cumulative prompt sum.
-- Preserve `agy` file operations across Pi compaction: a `session_before_compact` hook feeds files read, written, or edited by completed `agy` tools in the compacted range into Pi's `fileOps` so `<read-files>` and `<modified-files>` stay populated. Exact normalized paths are tracked separately from truncated display labels, preserved across partial ACP tool updates, and retain platform-specific filename characters.
+- Preserve `agy` file operations across Pi compaction: a `session_before_compact` hook feeds files read, written, or edited by completed `agy` tools in the compacted range into Pi's `fileOps` so `<read-files>` and `<modified-files>` stay populated. Exact normalized paths are tracked separately from truncated display labels, preserved across partial ACP tool updates, and retain platform-specific filename characters. Deduplicated `extraFileOps` paths preserve file operations beyond the 50 actions shown in a card.
+- Esc now cancels ACP startup (`initialize`) and session setup (`resume`/`load`/`new`, `set_config_option`, and `onPayload`) without waiting for a reply. A stalled startup process is stopped so the next turn can start cleanly.
+- If `pi.appendUsage()` fails to record a multi-round usage delta, the completed turn, action cards, and sync watermark are preserved. Pi shows a warning, or writes it to stderr in headless mode.
+- Cancelled turns retain cards for finished internal actions without advancing the sync watermark. Unfinished actions are not recorded.
+- On `agy` 1.5.26+, Pi tools invoked through `call_mcp_tool` on the `pi` MCP bridge appear only as native Pi calls, not as duplicate live or saved actions. Calls to other MCP servers remain visible.
+- If `session/resume` and `session/load` cannot restore a session, Pi falls back to a fresh session with branch history. If neither method reports the session as missing (`-32002`), one warning lists the errors (stderr in headless mode).
 - Tool display labels and tracked file paths now resolve relative paths against the session `cwd` instead of `process.cwd()`.
 - ACP `initialize` now reports the package version from `package.json` instead of a hard-coded `0.1.0`.
 

@@ -247,6 +247,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const countFile = process.env.FAKE_AGY_LOG;
 const mode = process.env.FAKE_AGY_MODE || "catalog";
+const restoreErrors = mode === "restore" ? JSON.parse(process.env.FAKE_AGY_RESTORE_ERRORS) : null;
 fs.appendFileSync(countFile, "spawn:" + mode + ":" + process.argv.slice(2).join(" ") + "\\n");
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -293,7 +294,15 @@ rl.on("line", async (line) => {
 	}
 	if (msg.method === "initialize") {
 		fs.appendFileSync(countFile, "clientVersion:" + (msg.params?.clientInfo?.version ?? "") + "\\n");
-		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+		const agentCapabilities = restoreErrors ? { sessionCapabilities: { resume: true }, loadSession: true } : {};
+		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities } });
+	} else if (msg.method === "session/resume" || msg.method === "session/load") {
+		fs.appendFileSync(countFile, msg.method + ":" + mode + "\\n");
+		const code = restoreErrors[msg.method];
+		if (code) send({ jsonrpc: "2.0", id: msg.id, error: { code, message: "restore failed" } });
+		else send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	} else if (msg.method === "session/prompt" && mode === "restore") {
+		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
 	} else if (msg.method === "session/new") {
 		fs.appendFileSync(countFile, "session/new:" + mode + "\\n");
 		const srv = msg.params?.mcpServers?.[0];
@@ -1477,6 +1486,60 @@ try {
 		assert.ok(logText.includes("prompt:sess-1:direct"));
 		assert.ok(logText.includes("prompt:sess-2:handoff"));
 		await mock6.handlers.get("session_shutdown")?.();
+
+		// Reopen the first turn's persisted watermark on a new client; resume is tried before load.
+		const saved = mock6.events.find((e) => e.customType === "pi-gravity-sync");
+		const branch = [{ type: "custom", id: "saved-sync", customType: saved.customType, data: saved.data }];
+		process.env.FAKE_AGY_MODE = "restore";
+		for (const [resumeCode, loadCode, hasUI, unexpected] of [
+			[-32002, -32002, true, []],
+			[-32603, -32002, true, []], // agy 1.5.26: resume fails generically, load confirms not-found
+			[-32002, -32603, false, []],
+			[-32603, -32603, true, ["session/resume", "session/load"]],
+			[-32603, -32603, false, ["session/resume", "session/load"]],
+			[-32603, 0, true, []], // load succeeds: no fallback or warning
+		]) {
+			process.env.FAKE_AGY_RESTORE_ERRORS = JSON.stringify({ "session/resume": resumeCode, "session/load": loadCode });
+			const mock = createMockPi();
+			indexMod.default(mock.pi);
+			const cfg = mock.getProvider().config;
+			const notices = [];
+			const stderr = [];
+			await mock.handlers.get("session_start")({}, {
+				cwd: tmpDir, hasUI,
+				ui: { setWidget() {}, notify: (msg, type) => { assert.equal(type, "warning"); notices.push(msg); } },
+				sessionManager: { getSessionId: () => "pi-sess-6", getBranch: () => branch, getEntries: () => branch },
+			});
+			const originalWrite = process.stderr.write;
+			const logStart = readLogLines().length;
+			try {
+				process.stderr.write = (chunk) => { stderr.push(String(chunk)); return true; };
+				let prompt;
+				const result = await cfg.streamSimple(m1, { messages: [u1, a1, u2] }, {
+					onPayload: (payload) => { prompt = payload.prompt; },
+				}).result();
+				assert.equal(result.stopReason, "stop", result.errorMessage);
+				const methods = readLogLines().slice(logStart).filter((line) => line.endsWith(":restore"));
+				assert.deepEqual(methods, ["session/resume:restore", "session/load:restore", ...(loadCode ? ["session/new:restore"] : [])]);
+				if (loadCode) {
+					assert.ok(prompt[0].text.includes(u1.content) && prompt[0].text.includes(a1.content[0].text));
+					assert.equal(prompt.at(-1).text, u2.content);
+				} else {
+					assert.deepEqual(prompt, [{ type: "text", text: u2.content }]);
+				}
+				const warnings = hasUI ? notices : stderr;
+				assert.deepEqual(hasUI ? stderr : notices, []);
+				assert.equal(warnings.length, unexpected.length ? 1 : 0);
+				for (const method of unexpected) {
+					assert.match(warnings[0], /starting a fresh session/);
+					assert.ok(warnings[0].includes(`${method}: restore failed (-32603)`));
+				}
+			} finally {
+				process.stderr.write = originalWrite;
+				delete process.env.FAKE_AGY_RESTORE_ERRORS;
+				await mock.handlers.get("session_shutdown")();
+			}
+		}
 
 		// Summary call (-32002 on sess-2) must NOT invalidate main chat's healthy syncState (sess-1)
 		process.env.FAKE_AGY_MODE = "summary_32002";
