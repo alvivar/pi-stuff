@@ -585,6 +585,25 @@ rl.on("line", async (line) => {
 				},
 			});
 		}
+		// agy 1.5.26 repeats the lazy MCP wrapper's name and server input on both notifications.
+		function lazyMcpUpdate(server, tool, status) {
+			const input = { Arguments: { text: "ping" }, ServerName: server, ToolName: tool };
+			const completed = status === "completed";
+			send({
+				jsonrpc: "2.0", method: "session/update",
+				params: { sessionId: sid, update: {
+					sessionUpdate: completed ? "tool_call_update" : "tool_call", toolCallId: "lazy-" + server,
+					name: "call_mcp_tool", args: input, rawInput: input, status, kind: "execute", title: "MCP Tool " + tool,
+					...(completed ? { rawOutput: "ok", content: [{ type: "content", content: { type: "text", text: "ok" } }] } : {}),
+				} },
+			});
+		}
+		if (mode === "mcp_turn") {
+			// Even an eager-looking tool name on a different server is an internal agy action.
+			lazyMcpUpdate("other", "mcp_pi_ping", "in_progress");
+			lazyMcpUpdate("other", "mcp_pi_ping", "completed");
+			lazyMcpUpdate("pi", "link_send", "in_progress");
+		}
 		await new Promise((r) => setTimeout(r, 25));
 
 		let mcpRes;
@@ -604,6 +623,7 @@ rl.on("line", async (line) => {
 			send({ jsonrpc: "2.0", id: msg.id, result: cancelledResult });
 			return;
 		}
+		if (mode === "mcp_turn") lazyMcpUpdate("pi", "link_send", "completed");
 
 		send({
 			jsonrpc: "2.0",
@@ -905,6 +925,7 @@ try {
 		indexMod.default(mock3.pi);
 		const cfg3 = mock3.getProvider().config;
 		const widgetEvents = [];
+		const liveRows = [];
 		await mock3.handlers.get("session_start")?.({}, {
 			cwd: tmpDir,
 			hasUI: true,
@@ -912,7 +933,11 @@ try {
 				setWidget(key, factory) {
 					assert.equal(key, "pi-gravity-live");
 					widgetEvents.push({ key, mounted: typeof factory === "function" });
-					if (typeof factory === "function") factory({ requestRender() {} }, themeStub);
+					if (typeof factory === "function") {
+						const capture = () => liveRows.push(...widget.render(120));
+						const widget = factory({ requestRender: capture }, themeStub);
+						capture();
+					}
 				},
 			},
 			sessionManager: { getSessionId: () => "pi-sess-3", getBranch: () => [], getEntries: () => [] },
@@ -942,8 +967,9 @@ try {
 		assert.equal(msg1.stopReason, "toolUse");
 		const card1Entries = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
 		assert.equal(card1Entries.length, 1);
-		assert.equal(card1Entries[0].data.tools.length, 1);
+		assert.deepEqual(card1Entries[0].data.tools.map((t) => t.id), ["read1", "lazy-other"]);
 		assert.equal(card1Entries[0].data.tools[0].target, "pre.ts");
+		assert.equal(card1Entries[0].data.tools[1].title, "MCP Tool mcp_pi_ping");
 
 		await new Promise((r) => setTimeout(r, 150));
 
@@ -966,7 +992,9 @@ try {
 		const allCards = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
 		assert.equal(allCards.length, 2);
 		const card2Tools = allCards[1].data.tools;
-		assert.equal(card2Tools.length, 2);
+		assert.deepEqual(card2Tools.map((t) => t.id), ["span1", "edit1"]);
+		assert.ok(liveRows.some((line) => line.includes("MCP Tool mcp_pi_ping")));
+		assert.ok(!liveRows.some((line) => line.includes("MCP Tool link_send")));
 		const spanRec = card2Tools.find((t) => t.id === "span1");
 		assert.equal(spanRec.target, "long-running-cmd");
 		assert.equal(spanRec.status, "completed");

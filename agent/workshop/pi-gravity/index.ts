@@ -862,10 +862,12 @@ export default function (pi: ExtensionAPI) {
 				const id = String(u.toolCallId ?? "");
 				const rawName = String(u.name ?? "");
 				const rawTitle = String(u.title ?? "");
+				const isBridgedMcpTool = rawName === "call_mcp_tool"
+					? u.rawInput?.ServerName === MCP_SERVER_NAME
+					: rawName.startsWith(MCP_TOOL_PREFIX) || rawTitle.includes(MCP_TOOL_PREFIX);
 				const isIgnoredTool =
 					turn.ignoredToolCallIds.has(id) ||
-					rawName.startsWith(MCP_TOOL_PREFIX) ||
-					rawTitle.includes(MCP_TOOL_PREFIX) ||
+					isBridgedMcpTool ||
 					rawName === "update_steps" ||
 					rawTitle === "Run update_steps";
 				if (isIgnoredTool) {
