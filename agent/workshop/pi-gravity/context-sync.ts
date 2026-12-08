@@ -44,6 +44,7 @@ export interface AgyToolRecord {
 	kind?: string;
 	status?: string;
 	target?: string;
+	filePath?: string;
 	exitCode?: number;
 	outputPreview?: string;
 	durationMs?: number;
@@ -363,15 +364,6 @@ export interface CompactionFileOpsLike {
 	edited: Set<string>;
 }
 
-function extractCleanFilePath(target: unknown): string | undefined {
-	if (typeof target !== "string") return undefined;
-	const trimmed = target.trim();
-	// Skip targets truncated by clipInline() so partial paths never pollute compaction metadata.
-	if (!trimmed || trimmed.endsWith("…")) return undefined;
-	const withoutLines = trimmed.replace(/:\d+(?:-\d+)?$/, "");
-	return withoutLines || undefined;
-}
-
 /**
  * Populate Pi's compaction `fileOps` sets from `pi-gravity-actions` entries matching the
  * agy assistant messages selected by Pi for summarization (`messagesToSummarize` and
@@ -402,7 +394,7 @@ export function collectCompactionAgyFileOps(
 			const isWrite = tool.name === "write_file";
 			const isEdit = tool.kind === "edit" || tool.name === "edit_file" || isWrite;
 			if (!isRead && !isEdit) continue;
-			const filePath = extractCleanFilePath(tool.target);
+			const filePath = typeof tool.filePath === "string" && tool.filePath ? tool.filePath : undefined;
 			if (!filePath) continue;
 			if (isWrite) fileOps.written.add(filePath);
 			else if (isEdit) fileOps.edited.add(filePath);

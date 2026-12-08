@@ -1455,10 +1455,10 @@ try {
 			stopReason: "stop",
 			timestamp: ts,
 		});
-		// Exercise upsertAcpToolRecord directly on a path with consecutive spaces to ensure exact path preservation
-		const spacedTools = [];
+		// Exercise upsertAcpToolRecord directly on exact paths with consecutive spaces and POSIX colon suffixes
+		const exactTools = [];
 		toolUi.upsertAcpToolRecord(
-			spacedTools,
+			exactTools,
 			{
 				toolCallId: "t-space",
 				name: "read_file",
@@ -1469,7 +1469,20 @@ try {
 			tmpDir,
 			new Map(),
 		);
-		assert.equal(spacedTools[0].target, "project  v2/main.ts:1-20");
+		toolUi.upsertAcpToolRecord(
+			exactTools,
+			{
+				toolCallId: "t-colon",
+				name: "read_file",
+				kind: "read",
+				status: "completed",
+				rawInput: { Path: path.join(tmpDir, "notes", "revision:2026") },
+			},
+			tmpDir,
+			new Map(),
+		);
+		assert.equal(exactTools[0].filePath, "project  v2/main.ts");
+		assert.equal(exactTools[1].filePath, "notes/revision:2026");
 
 		const pad = "x".repeat(400);
 		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):
@@ -1482,7 +1495,7 @@ try {
 				type: "custom",
 				customType: "pi-gravity-actions",
 				timestamp: "2026-12-08T00:00:02Z",
-				data: { assistantTimestamp: 2, tools: [{ id: "t0", kind: "read", name: "read_file", target: "already-compacted.ts", status: "completed" }] },
+				data: { assistantTimestamp: 2, tools: [{ id: "t0", kind: "read", name: "read_file", filePath: "already-compacted.ts", target: "already-compacted.ts", status: "completed" }] },
 			},
 			{ id: "a1", parentId: "act1", type: "message", timestamp: "2026-12-08T00:00:02Z", message: mkAgyAst(2, pad) },
 			{ id: "u2", parentId: "a1", type: "message", timestamp: "2026-12-08T00:00:03Z", message: { role: "user", content: pad, timestamp: 3 } },
@@ -1492,7 +1505,13 @@ try {
 				type: "custom",
 				customType: "pi-gravity-actions",
 				timestamp: "2026-12-08T00:00:04Z",
-				data: { assistantTimestamp: 4, tools: [{ id: "t-ret", kind: "read", name: "read_file", target: "src/retained.ts:1-20", status: "completed" }, ...spacedTools] },
+				data: {
+					assistantTimestamp: 4,
+					tools: [
+						{ id: "t-ret", kind: "read", name: "read_file", filePath: "src/retained.ts", target: "src/retained.ts:1-20", status: "completed" },
+						...exactTools,
+					],
+				},
 			},
 			{ id: "a2", parentId: "act2", type: "message", timestamp: "2026-12-08T00:00:04Z", message: mkAgyAst(4, pad) },
 			{
@@ -1515,13 +1534,13 @@ try {
 				data: {
 					assistantTimestamp: 7,
 					tools: [
-						{ id: "t1", kind: "read", name: "read_file", target: "src/a.ts:10-40", status: "completed" },
-						{ id: "t2", kind: "edit", name: "edit_file", target: "src/b.ts", status: "completed" },
-						{ id: "t3", kind: "edit", name: "write_file", target: "src/c.ts", status: "completed" },
-						{ id: "t4", kind: "edit", name: "edit_file", target: "src/fail.ts", status: "failed" },
-						{ id: "t5", kind: "read", name: "read_file", target: "src/in-progress.ts", status: "in_progress" },
-						{ id: "t6", kind: "read", name: "read_file", target: "src/nonzero.ts", status: "completed", exitCode: 1 },
-						{ id: "t7", kind: "read", name: "read_file", target: "src/truncated…", status: "completed" },
+						{ id: "t1", kind: "read", name: "read_file", filePath: "src/a.ts", target: "src/a.ts:10-40", status: "completed" },
+						{ id: "t2", kind: "edit", name: "edit_file", filePath: "src/b.ts", target: "src/b.ts", status: "completed" },
+						{ id: "t3", kind: "edit", name: "write_file", filePath: "src/c.ts", target: "src/c.ts", status: "completed" },
+						{ id: "t4", kind: "edit", name: "edit_file", filePath: "src/fail.ts", target: "src/fail.ts", status: "failed" },
+						{ id: "t5", kind: "read", name: "read_file", filePath: "src/in-progress.ts", target: "src/in-progress.ts", status: "in_progress" },
+						{ id: "t6", kind: "read", name: "read_file", filePath: "src/nonzero.ts", target: "src/nonzero.ts", status: "completed", exitCode: 1 },
+						{ id: "t7", kind: "read", name: "read_file", target: "legacy-without-filepath.ts", status: "completed" },
 						{ id: "t8", kind: "execute", name: "run_command", target: "npm test", status: "completed" },
 					],
 				},
@@ -1534,7 +1553,7 @@ try {
 				type: "custom",
 				customType: "pi-gravity-actions",
 				timestamp: "2026-12-08T00:00:09Z",
-				data: { assistantTimestamp: 9, tools: [{ id: "t9", kind: "read", name: "read_file", target: "src/after-cut.ts", status: "completed" }] },
+				data: { assistantTimestamp: 9, tools: [{ id: "t9", kind: "read", name: "read_file", filePath: "src/after-cut.ts", target: "src/after-cut.ts", status: "completed" }] },
 			},
 			{ id: "a4", parentId: "act4", type: "message", timestamp: "2026-12-08T00:00:09Z", message: mkAgyAst(9, pad) },
 		];
@@ -1550,7 +1569,7 @@ try {
 			preparation,
 		});
 		assert.equal(hookResult, undefined, "Hook must not take over Pi's native compaction");
-		assert.deepEqual([...preparation.fileOps.read].sort(), ["project  v2/main.ts", "src/a.ts", "src/retained.ts"]);
+		assert.deepEqual([...preparation.fileOps.read].sort(), ["notes/revision:2026", "project  v2/main.ts", "src/a.ts", "src/retained.ts"]);
 		assert.deepEqual([...preparation.fileOps.edited], ["src/b.ts"]);
 		assert.deepEqual([...preparation.fileOps.written], ["src/c.ts"]);
 		console.log("TEST_8_COMPACTION_FILE_OPS_OK");
