@@ -275,6 +275,7 @@ rl.on("line", async (line) => {
 	if (!line.trim()) return;
 	const msg = JSON.parse(line);
 	if (msg.method === "initialize") {
+		fs.appendFileSync(countFile, "clientVersion:" + (msg.params?.clientInfo?.version ?? "") + "\\n");
 		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
 	} else if (msg.method === "session/new") {
 		fs.appendFileSync(countFile, "session/new:" + mode + "\\n");
@@ -678,6 +679,8 @@ try {
 		const afterHangRes = await models1.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
 		assert.equal(afterHangRes.errors.size, 0);
 		assert.ok(models1.getModel("agy", "gemini-5-test"));
+		const pkgVersion = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "package.json"), "utf8")).version;
+		assert.ok(readLogLines().includes(`clientVersion:${pkgVersion}`), "ACP clientInfo.version must match package.json");
 
 		// Aborted refresh must never pollute subsequent offline fallback
 		const mockAbort = createMockPi();

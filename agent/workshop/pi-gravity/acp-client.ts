@@ -11,6 +11,19 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; method: 
 export type NotificationHandler = (method: string, params: any) => void;
 export type RequestHandler = (method: string, params: any) => Promise<any>;
 
+function readPackageVersion(): string {
+	try {
+		const raw = fs.readFileSync(new URL("./package.json", import.meta.url), "utf8");
+		const parsed = JSON.parse(raw);
+		if (typeof parsed?.version === "string" && parsed.version.trim()) return parsed.version.trim();
+	} catch {
+		// Fall back if bundled without package.json.
+	}
+	return "0.0.0";
+}
+
+const CLIENT_VERSION = readPackageVersion();
+
 export function resolveAgyBinary(): string {
 	if (process.env.AGY_BIN) return process.env.AGY_BIN;
 	const candidates =
@@ -79,7 +92,7 @@ export class AcpClient {
 			protocolVersion: 1,
 			// agy executes its own local tools rather than delegating FS/terminal calls to the client.
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			clientInfo: { name: "pi-gravity", version: "0.1.0" },
+			clientInfo: { name: "pi-gravity", version: CLIENT_VERSION },
 		});
 	}
 
