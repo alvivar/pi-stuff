@@ -125,10 +125,7 @@ function extractTargetInfo(u: any, cwd: string): { target?: string; filePath?: s
 				: start !== undefined
 					? `${filePath}:${start}`
 					: filePath;
-		return {
-			...(display ? { target: clipInline(display) } : {}),
-			...(filePath ? { filePath } : {}),
-		};
+		return { target: clipInline(display), filePath };
 	}
 
 	if (typeof input?.Action === "string" && input.Action.trim()) {
