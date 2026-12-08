@@ -494,6 +494,8 @@ export default function (pi: ExtensionAPI) {
 
   function scheduleStartupConnect() {
     if (startupConnectTimer) clearTimeout(startupConnectTimer);
+    // Let the host finish its startup cycle before WebSocket callbacks run;
+    // this deferral is part of the stale-context startup fix from 0.1.10.
     startupConnectTimer = setTimeout(() => {
       startupConnectTimer = null;
       if (!disposed && ctx) void initialize();
@@ -514,7 +516,6 @@ export default function (pi: ExtensionAPI) {
   function flushInbox() {
     flushTimer = null;
     if (inbox.length === 0) return;
-    if (!ctx) return;
 
     // Compacting: hold everything and return WITHOUT rescheduling. releaseInbox()
     // schedules delivery once both gates clear; retrying this flush would learn
@@ -1467,7 +1468,7 @@ export default function (pi: ExtensionAPI) {
     // Enter select instead of submit, blocking plain names without Esc.
     // Offer all groups on the link, unlike visibleTerminals, so users can join one.
     _ctx.ui.addAutocompleteProvider((current) => ({
-      getSuggestions(lines, cursorLine, cursorCol, options) {
+      async getSuggestions(lines, cursorLine, cursorCol, options) {
         const beforeCursor = lines[cursorLine].slice(0, cursorCol).trimStart();
         const match = beforeCursor.match(/^\/link-name (.*@.*)$/);
         if (match) {
