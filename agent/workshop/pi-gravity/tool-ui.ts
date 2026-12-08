@@ -53,6 +53,12 @@ function clipInline(text: string, max = MAX_TARGET_CHARS): string {
 	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
+// Preserve consecutive spaces in file paths so compaction fileOps match exact paths on disk.
+function clipPath(text: string, max = MAX_TARGET_CHARS): string {
+	const clean = text.replace(/[\r\n\t]+/g, " ").trim();
+	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
 function stripControlChars(text: string): string {
 	// Strip ANSI escapes and non-printable control chars (keep newlines for multi-line previews).
 	return text
@@ -109,9 +115,9 @@ function extractTarget(u: any, cwd: string): string | undefined {
 		const display = normalizePath(rawPath, cwd);
 		const start = typeof input?.StartLine === "number" ? input.StartLine : undefined;
 		const end = typeof input?.EndLine === "number" ? input.EndLine : undefined;
-		if (start !== undefined && end !== undefined) return clipInline(`${display}:${start}-${end}`);
-		if (start !== undefined) return clipInline(`${display}:${start}`);
-		return clipInline(display);
+		if (start !== undefined && end !== undefined) return clipPath(`${display}:${start}-${end}`);
+		if (start !== undefined) return clipPath(`${display}:${start}`);
+		return clipPath(display);
 	}
 
 	if (typeof input?.Action === "string" && input.Action.trim()) {

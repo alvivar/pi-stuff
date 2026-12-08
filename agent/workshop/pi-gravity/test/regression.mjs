@@ -1474,6 +1474,22 @@ try {
 			stopReason: "stop",
 			timestamp: ts,
 		});
+		// Exercise upsertAcpToolRecord directly on a path with consecutive spaces to ensure exact path preservation
+		const spacedTools = [];
+		toolUi.upsertAcpToolRecord(
+			spacedTools,
+			{
+				toolCallId: "t-space",
+				name: "read_file",
+				kind: "read",
+				status: "completed",
+				rawInput: { Path: path.join(tmpDir, "project  v2", "main.ts"), StartLine: 1, EndLine: 20 },
+			},
+			tmpDir,
+			new Map(),
+		);
+		assert.equal(spacedTools[0].target, "project  v2/main.ts:1-20");
+
 		const pad = "x".repeat(400);
 		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):
 		//   u1 -> a1 (compacted in c1) -> u2 -> act2(retained.ts) -> a2 -> c1(firstKeptEntryId=u2) -> u3 -> act3 -> a3 -> u4 -> act4 -> a4
@@ -1495,7 +1511,7 @@ try {
 				type: "custom",
 				customType: "pi-gravity-actions",
 				timestamp: "2026-12-08T00:00:04Z",
-				data: { assistantTimestamp: 4, tools: [{ id: "t-ret", kind: "read", name: "read_file", target: "src/retained.ts:1-20", status: "completed" }] },
+				data: { assistantTimestamp: 4, tools: [{ id: "t-ret", kind: "read", name: "read_file", target: "src/retained.ts:1-20", status: "completed" }, ...spacedTools] },
 			},
 			{ id: "a2", parentId: "act2", type: "message", timestamp: "2026-12-08T00:00:04Z", message: mkAgyAst(4, pad) },
 			{
@@ -1553,7 +1569,7 @@ try {
 			preparation,
 		});
 		assert.equal(hookResult, undefined, "Hook must not take over Pi's native compaction");
-		assert.deepEqual([...preparation.fileOps.read].sort(), ["src/a.ts", "src/retained.ts"]);
+		assert.deepEqual([...preparation.fileOps.read].sort(), ["project  v2/main.ts", "src/a.ts", "src/retained.ts"]);
 		assert.deepEqual([...preparation.fileOps.edited], ["src/b.ts"]);
 		assert.deepEqual([...preparation.fileOps.written], ["src/c.ts"]);
 		console.log("TEST_8_COMPACTION_FILE_OPS_OK");
