@@ -11,18 +11,13 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; method: 
 export type NotificationHandler = (method: string, params: any) => void;
 export type RequestHandler = (method: string, params: any) => Promise<any>;
 
-function readPackageVersion(): string {
-	try {
-		const raw = fs.readFileSync(new URL("./package.json", import.meta.url), "utf8");
-		const parsed = JSON.parse(raw);
-		if (typeof parsed?.version === "string" && parsed.version.trim()) return parsed.version.trim();
-	} catch {
-		// Fall back if bundled without package.json.
+const CLIENT_VERSION: string = (() => {
+	const parsed = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+	if (typeof parsed?.version !== "string" || !parsed.version.trim()) {
+		throw new Error("pi-gravity package.json is missing a valid version");
 	}
-	return "0.0.0";
-}
-
-const CLIENT_VERSION = readPackageVersion();
+	return parsed.version.trim();
+})();
 
 export function resolveAgyBinary(): string {
 	if (process.env.AGY_BIN) return process.env.AGY_BIN;
