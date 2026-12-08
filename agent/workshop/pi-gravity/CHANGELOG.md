@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.2.0 — Unreleased
+## 0.3.0 — Unreleased
+
+- Reference API-equivalent pricing and model limits: `agy/*` models inherit `cost`, `contextWindow`, and `maxTokens` from Pi's model registry (including user overrides) and built-in `google` / `anthropic` / `openai` reference models, updating footer, `/session`, and compaction cost totals via `calculateCost()`. On multi-round turns with tiered input pricing, tiers are selected from single-round context occupancy (`usage_update.used`) rather than the cumulative prompt sum.
+- Preserve `agy` file operations across Pi compaction: a `session_before_compact` hook feeds files read, written, or edited by completed `agy` tools in the compacted range into Pi's `fileOps` so `<read-files>` and `<modified-files>` stay populated. Exact normalized paths are tracked separately from truncated display labels, preserved across partial ACP tool updates, and retain platform-specific filename characters.
+- Tool display labels and tracked file paths now resolve relative paths against the session `cwd` instead of `process.cwd()`.
+- ACP `initialize` now reports the package version from `package.json` instead of a hard-coded `0.1.0`.
+
+## 0.2.0 — 2026-12-06
 
 - Require Pi `>= 1.8.0` (`@earendil-works/pi-coding-agent`), which provides `pi.appendUsage()`.
 - New `/agy-usage` command: runs `agy usage --json` in the background and prints the remaining Antigravity 5-hour and weekly quota bars with reset timers, without spending tokens or starting a conversation. Missing fractions read as 0%; invalid ones show `unavailable`.
