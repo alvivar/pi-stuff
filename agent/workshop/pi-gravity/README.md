@@ -1,8 +1,8 @@
 # pi-gravity
 
-Use any model available in your Google Antigravity (`agy`) account directly inside [Pi](https://github.com/badlogic/pi-mono) as a native model provider over the official Agent Client Protocol (`agy acp`).
+Use any model in your Google Antigravity (`agy`) account inside [Pi](https://github.com/earendil-works/pi) as a native model provider over `agy acp`.
 
-Models are discovered dynamically from `agy acp`. Pick any `agy/*` model from `/model`, toggle thinking depth with `Shift+Tab`, watch real context usage in Pi's footer, and switch freely between Antigravity, Claude, and OpenAI models inside the same Pi conversation.
+Models are discovered dynamically from your account. Pick any `agy/*` model from `/model`, toggle thinking depth with `Shift+Tab`, watch real context usage in Pi's footer, and switch freely between `agy/*` and other Pi models in the same conversation.
 
 ---
 
@@ -10,80 +10,63 @@ Models are discovered dynamically from `agy acp`. Pick any `agy/*` model from `/
 
 ### Prerequisites
 
+- **Node.js** `>= 22.19.0`
 - **Pi** (`@earendil-works/pi-coding-agent` `>= 1.8.0`)
 - **Google Antigravity CLI (`agy`)**, installed and authenticated (`agy --login` or `agy`)
 
 ### Install
 
-Install via Pi's package manager:
-
 ```bash
 pi install npm:pi-gravity
 ```
 
-Then run `/reload` inside Pi (or start a new session) and verify the models are available:
+Run `/reload` inside Pi (or open a new session), then check your available models:
 
 ```bash
 pi --list-models agy
 ```
 
-Select any `agy/*` model reported for your account via `/model`, or run `/agy-usage` anytime to check your Antigravity 5-hour and weekly quota without leaving Pi.
+Pick any `agy/*` model with `/model`, or run `/agy-usage` anytime to see your remaining 5-hour and weekly quota without spending tokens or starting a conversation.
 
 ### Configuration
 
 - `AGY_BIN` _(optional)_: explicit path to the `agy` binary if it is not on `PATH` or in the default install location.
-- Telemetry is disabled by default on all `agy acp` subprocesses (`--disable-telemetry`).
+- Telemetry is disabled automatically on all `agy acp` subprocesses (`--disable-telemetry`).
 
 ---
 
 ## How It Works
 
-`agy acp` is a stateful agent protocol, whereas Pi's standard providers are stateless. `pi-gravity` bridges both models so Pi stays your primary interface:
+`agy acp` is a stateful agent session, while Pi's standard providers are stateless. `pi-gravity` bridges the two so Pi stays your primary interface:
 
-### 1. Synchronized Context & Model Switching
+### 1. Session Context & Model Switching
 
-You can start a conversation with `agy/*`, switch to any other Pi model mid-session, and come back — the context carries over in both directions.
+Pi is the source of truth for the conversation, so you can switch models freely in either direction. A companion session in `agy` stays synced so consecutive turns (and returning to `agy`) keep its in-session state and cache:
 
-Pi remains the source of truth for the conversation tree. After each `agy` turn, `pi-gravity` stores a lightweight watermark (`sessionId`, message count, and prefix hash) in a `pi-gravity-sync` entry on the current Pi branch:
+- **Consecutive `agy` turns:** only your new message (and attached images) is sent; `agy` keeps its own session memory without re-sending history.
+- **`agy` → another model:** the other model gets the full Pi transcript plus a compact summary of the internal actions `agy` ran (files touched, commands, exit codes), so it can pick up right where `agy` left off without cluttering the chat.
+- **Another model → `agy`:** only the new turns since the last `agy` message are forwarded as a delta.
+- **`/resume`, `/tree`, `/fork`, `/compact`:** resuming reconnects to the matching `agy` session when possible. If the branch diverges, rolls back, forks, compacts, recovers from an interrupted turn, or changes working directory, `pi-gravity` automatically starts a fresh `agy` session seeded with your active Pi branch or compaction summary.
 
-- **Consecutive `agy` turns:** only your new message (and attached images) is sent; `agy` keeps its own in-session memory without re-sending history.
-- **Switching from another model → `agy`:** only the turns that happened since the last watermark are forwarded as a compact delta.
-- **Switching from `agy` → another model:** `agy`'s replies are saved as clean Pi assistant messages, while internal `agy` actions are stored in collapsible `pi-gravity-actions` entries and injected non-destructively via Pi's `context` hook whenever another model takes over, so Claude/OpenAI models see what files or commands `agy` touched without cluttering the chat transcript.
-- **`/resume`, `/tree`, `/fork`:** resuming a Pi session lazily reconnects to the matching `agy` session via `session/resume`. Rolling back in `/tree`, forking, recovering from an interrupted turn, losing a cached ACP session (`-32002`), or changing `cwd` automatically starts a fresh `agy` session with the active branch's history.
+### 2. Which Tools Run Where
 
-### 2. Combined Tools (`agy` Native + Pi Extensions)
+- **Coding & terminal tools (in `agy`):** `agy` runs its own file, search, web, and shell tools internally (without permission prompts, matching Pi). Progress streams in a live widget above Pi's editor, and finished actions collapse into chronological cards (`Ctrl+O` to expand outputs and durations).
+- **Pi extension tools (in Pi):** active non-core Pi tools (`codemode`, `pi-link`, MCP servers, etc. — everything except `read`, `write`, `edit`, and `bash`) are exposed to `agy` over a loopback-only local MCP bridge (`127.0.0.1` with a per-process random token). When `agy` calls one, the `agy` turn pauses, Pi runs the tool natively with your real session, hooks, and UI, and the result is fed back into the same `agy` turn.
 
-- **Coding & terminal tools:** `agy` runs its own file, search, web, and shell tools internally, launched with `--dangerously-skip-permissions --disable-telemetry` to match Pi's permissionless workflow with telemetry off. Live progress renders in a themed `@earendil-works/pi-tui` widget above Pi's editor, and finished internal actions flush chronologically into compact collapsible action cards (`Ctrl+O` to expand command outputs and durations) right above each bridged tool call and final reply.
-- **Pi extension tools (`pi-link`, `codemode`, MCP servers, etc.):** any active non-core Pi tool (everything except `read`, `write`, `edit`, `bash`) is automatically exposed to `agy` through an ephemeral, loopback-only Streamable HTTP MCP server (`127.0.0.1` with a per-process random bearer token). When `agy` invokes one, `pi-gravity` pauses the MCP call, emits a native Pi `toolCall`, lets Pi execute it with your real session identity, hooks, and UI, and feeds the `toolResult` back into the same `agy` turn.
+### 3. Context Meter, Costs & Compaction
 
-### 3. Compaction, Usage & Quota
-
-- `agy`'s live window occupancy (`usage_update.used`) is reported to Pi's context meter, so auto-compaction in `agy` lowers Pi's meter automatically instead of triggering duplicate compaction.
-- On multi-round turns where `agy`'s cumulative prompt tokens exceed current window occupancy, `pi-gravity` aligns the assistant message's prompt buckets with `usage_update.used` (so Pi's overflow detector never misfires) and records the remaining multi-round delta via Pi's `pi.appendUsage()` so footer and `/session` token totals stay exact.
-- Reference API-equivalent costs (and model context/output limits) are inherited automatically from Pi's own model catalog (`google` / `anthropic` / `openai`) and calculated via `calculateCost()`, so Pi's footer, `/session`, and compaction cost notices reflect estimated API cost without maintaining hardcoded price tables.
-- Pi's `/compact` and `/tree` branch summaries run as isolated one-off summary calls (Pi extension tools are omitted, the prompt instructs `agy` not to invoke its native tools on a best-effort basis, the temporary ACP session is closed immediately, and sync state is untouched). Before compaction runs, `pi-gravity` feeds files read/edited by `agy` in the compacted range into Pi's compaction `fileOps` so `<read-files>` / `<modified-files>` stay populated. On the next chat turn, `agy` starts a fresh session seeded with Pi's pinned summary.
-- `/agy-usage` runs `agy usage --json` in the background and prints your remaining 5-hour and weekly quota bars and reset timers directly in Pi without consuming tokens or starting a conversation.
+- **Live window vs. total usage:** Pi's context meter reflects `agy`'s live window occupancy (not the inflated sum of internal tool rounds), while footer and `/session` totals still account for all internal rounds.
+- **Estimated costs & limits:** reference API-equivalent costs and model limits are inherited from Pi's model catalog so footer, `/session`, and compaction notices stay meaningful.
+- **Isolated compaction & branch summaries:** `/compact` and `/tree` summaries run in isolated one-off calls without disrupting your active `agy` session, and files read, written, or edited by `agy` are carried into Pi's compaction summary.
 
 ---
 
 ## Current Trade-offs
 
-- **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run by `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
-- **Pi's system prompt and `<available_skills>` are not injected yet:** `agy` uses its own system prompt and skills. CLI-based Pi skills (like `pi-dock`) can still be invoked by `agy`'s shell once referenced or registered under `~/.gemini/config/skills/`.
-- **Single active turn per Pi process:** concurrent `agy` streams in one Pi process are not supported.
-- **Model catalog refresh & window sizes:** `agy acp` does not report per-model context windows or pricing in its catalog, so `refreshModels` pairs live model IDs with Pi's reference model catalog (falling back to prefix defaults for unknown models) and caches the catalog for 24h in `~/.pi/agent/models-store.json` (remove the `"agy"` entry from `models-store.json` to force an immediate refresh).
-
----
-
-## File Map
-
-| File                                   | Responsibility                                                                                                   |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [`index.ts`](./index.ts)               | Pi provider registration, ACP lifecycle, streaming, widget, and MCP ↔ `toolUse` continuation loop                |
-| [`acp-client.ts`](./acp-client.ts)     | Minimal stdio NDJSON JSON-RPC 2.0 client for `agy acp`                                                           |
-| [`context-sync.ts`](./context-sync.ts) | Pure watermark hashing, branch/session isolation, cross-model handoff formatting, and compaction-summary pinning |
-| [`mcp-bridge.ts`](./mcp-bridge.ts)     | Ephemeral localhost Streamable HTTP MCP server bridging Pi extension tools into `agy`                            |
-| [`tool-ui.ts`](./tool-ui.ts)           | Rich ACP tool metadata extraction, live themed TUI widget, and collapsible `EntryRenderer` card                  |
+- **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run inside `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
+- **Pi's system prompt and skills are not injected:** `agy` uses its own system prompt and skills. CLI-based Pi skills can still be invoked by `agy`'s shell once referenced or placed in `~/.gemini/config/skills/`.
+- **One active `agy` turn per Pi process:** concurrent `agy` streams in the same Pi process are not supported.
+- **24-hour model catalog cache:** `agy` does not report context windows or pricing, so `pi-gravity` pairs discovered models with Pi's model catalog (falling back to defaults for unknown models) and caches the list for 24 hours in `~/.pi/agent/models-store.json`. Remove the `"agy"` entry from that file to force an immediate refresh.
 
 ---
 
