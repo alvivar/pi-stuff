@@ -285,7 +285,7 @@ export function createLiveToolWidget(tui: TUI, theme: Theme, state: LiveToolTurn
 	let cachedBox: Box | undefined;
 
 	const background = makeBgFn(theme, "toolPendingBg");
-	const isRunning = () => state.tools.length === 0 ? state.plan.length > 0 : !state.tools.every(isAgyToolFinished);
+	const isRunning = () => state.tools.length === 0 || !state.tools.every(isAgyToolFinished);
 
 	const syncTimer = () => {
 		const running = isRunning();

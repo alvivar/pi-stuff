@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { PI_NM, piEntries } from "./pi-runtime.mjs";
 
 const require = createRequire(import.meta.url);
@@ -731,10 +731,12 @@ async function waitForLog(entry, timeoutMs = 2000) {
 }
 
 try {
-	const piAi = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js").replace(/\\/g, "/"));
-	const piAiProviders = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "providers", "all.js").replace(/\\/g, "/"));
-	const composer = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "provider-composer.js").replace(/\\/g, "/"));
-	const compactionMod = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "compaction", "compaction.js").replace(/\\/g, "/"));
+	const piAiDist = path.join(PI_NM, "@earendil-works", "pi-ai", "dist");
+	const agentDist = path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist");
+	const piAi = await import(pathToFileURL(path.join(piAiDist, "index.js")));
+	const piAiProviders = await import(pathToFileURL(path.join(piAiDist, "providers", "all.js")));
+	const composer = await import(pathToFileURL(path.join(agentDist, "core", "provider-composer.js")));
+	const compactionMod = await import(pathToFileURL(path.join(agentDist, "core", "compaction", "compaction.js")));
 	const emptyModelConfig = { getProvider: () => undefined };
 	const pkgVersion = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "package.json"), "utf8")).version;
 
@@ -796,7 +798,7 @@ try {
 		const mockOfflineReg = createMockPi();
 		indexMod.default(mockOfflineReg.pi);
 		const cfgOfflineReg = mockOfflineReg.getProvider().config;
-		await mockOfflineReg.handlers.get("session_start")?.({}, {
+		await mockOfflineReg.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			modelRegistry: {
@@ -810,7 +812,7 @@ try {
 			publish: async () => true,
 		});
 		assert.equal(offlineModels.find((m) => m.id === "gemini-4-neon")?.cost.input, 99);
-		await mockOfflineReg.handlers.get("session_shutdown")?.();
+		await mockOfflineReg.handlers.get("session_shutdown")();
 
 		// Foreign API entries cached under the same "agy" provider key must be ignored
 		const foreign = indexMod.fromStoredModels({
@@ -858,11 +860,9 @@ try {
 		indexMod.default(mockAbort.pi);
 		const cfgAbort = mockAbort.getProvider().config;
 		const abortCtrl = new AbortController();
-		setTimeout(() => abortCtrl.abort(), 20);
-		await cfgAbort
-			.refreshModels({ allowNetwork: true, signal: abortCtrl.signal, publish: async () => true })
-			.catch(() => {});
-		await new Promise((r) => setTimeout(r, 120));
+		const abortRefresh = cfgAbort.refreshModels({ allowNetwork: true, signal: abortCtrl.signal, publish: async () => true });
+		abortCtrl.abort();
+		await assert.rejects(abortRefresh, { message: "agy acp client closed" });
 		const offlineAfterAbort = await cfgAbort.refreshModels({
 			allowNetwork: false,
 			stored: undefined,
@@ -901,19 +901,17 @@ try {
 		const cfgShut = mockShut.getProvider().config;
 		let persistedAfterShutdown = false;
 		process.env.FAKE_AGY_MODE = "catalog";
-		const shutPromise = cfgShut
-			.refreshModels({
-				allowNetwork: true,
-				force: true,
-				signal: new AbortController().signal,
-				publish: async () => {
-					persistedAfterShutdown = true;
-					return true;
-				},
-			})
-			.catch(() => {});
-		setTimeout(() => void mockShut.handlers.get("session_shutdown")?.(), 20);
-		await shutPromise;
+		const shutPromise = cfgShut.refreshModels({
+			allowNetwork: true,
+			force: true,
+			signal: new AbortController().signal,
+			publish: async () => {
+				persistedAfterShutdown = true;
+				return true;
+			},
+		});
+		await mockShut.handlers.get("session_shutdown")();
+		await assert.rejects(shutPromise, { message: "agy acp client closed" });
 		assert.equal(persistedAfterShutdown, false);
 
 		// Overlapping refreshes replace generation cleanly with 0 errors
@@ -926,9 +924,9 @@ try {
 		assert.equal(mRes2.errors.size, 0);
 		assert.ok(models.getModel("agy", "gemini-5-test"));
 
-		await handlers.get("session_shutdown")?.();
-		await mockAbort.handlers.get("session_shutdown")?.();
-		await mock5.handlers.get("session_shutdown")?.();
+		await handlers.get("session_shutdown")();
+		await mockAbort.handlers.get("session_shutdown")();
+		await mock5.handlers.get("session_shutdown")();
 		console.log("TEST_2_CATALOG_REFRESH_OK");
 	}
 
@@ -942,7 +940,7 @@ try {
 		const cfg3 = mock3.getProvider().config;
 		const widgetEvents = [];
 		const liveRows = [];
-		await mock3.handlers.get("session_start")?.({}, {
+		await mock3.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: true,
 			ui: {
@@ -1019,7 +1017,7 @@ try {
 		assert.ok(spanRec.durationMs >= 140);
 		assert.ok(mock3.events.some((e) => e.customType === "pi-gravity-sync"));
 
-		await mock3.handlers.get("session_shutdown")?.();
+		await mock3.handlers.get("session_shutdown")();
 		console.log("TEST_3_MCP_SPANNING_TOOL_OK");
 	}
 
@@ -1036,7 +1034,7 @@ try {
 		};
 		indexMod.default(mock4.pi);
 		const cfg4 = mock4.getProvider().config;
-		await mock4.handlers.get("session_start")?.({}, {
+		await mock4.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-4", getBranch: () => [], getEntries: () => [] },
@@ -1057,23 +1055,25 @@ try {
 		};
 		const userMsg = { role: "user", content: "Run test", timestamp: Date.now() };
 
-		const stream = cfg4.streamSimple(model, { messages: [sysMsg, userMsg] });
-		let errEv = null;
-		for await (const ev of stream) {
-			if (ev.type === "error") errEv = ev;
+		const usageRecorded = new Promise((resolve) => { mock4.pi.appendUsage = resolve; });
+		let timer;
+		try {
+			const deadline = new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error("Stalled after failed MCP action flush")), 2000);
+			});
+			const stream = cfg4.streamSimple(model, { messages: [sysMsg, userMsg] });
+			const events = await Promise.race([Array.fromAsync(stream), deadline]);
+			const errEv = events.at(-1);
+			assert.equal(errEv.type, "error");
+			assert.equal(errEv.reason, "error");
+			assert.equal(errEv.error.errorMessage, "disk full");
+			// Usage follows the cancellation flush, which must not retry the failed entry.
+			await Promise.race([usageRecorded, deadline]);
+			assert.equal(attempts, 1);
+		} finally {
+			clearTimeout(timer);
+			await mock4.handlers.get("session_shutdown")();
 		}
-		assert.ok(errEv);
-		assert.equal(errEv.reason, "error");
-		assert.equal(errEv.error.errorMessage, "disk full");
-		// Usage is recorded after the cancellation flush, which must not retry the failed entry.
-		const deadline = Date.now() + 2000;
-		while (!mock4.events.some((e) => e.kind === "appendUsage")) {
-			assert.ok(Date.now() < deadline, "No usage after failed action flush");
-			await new Promise((r) => setTimeout(r, 20));
-		}
-		assert.equal(attempts, 1);
-
-		await mock4.handlers.get("session_shutdown")?.();
 		console.log("TEST_4_MCP_FLUSH_ERROR_OK");
 	}
 
@@ -1082,10 +1082,10 @@ try {
 	// =========================================================================
 	{
 		const { isContextOverflow } = await import(
-			"file:///" + path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "utils", "overflow.js").replace(/\\/g, "/")
+			pathToFileURL(path.join(piAiDist, "utils", "overflow.js"))
 		);
 		const { detectCacheMiss } = await import(
-			"file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "cache-stats.js").replace(/\\/g, "/")
+			pathToFileURL(path.join(agentDist, "core", "cache-stats.js"))
 		);
 
 		const splitMulti = indexMod.splitAgyUsage(
@@ -1116,37 +1116,34 @@ try {
 		);
 		assert.equal(splitSingle.extraUsage, undefined);
 
-		const uBoundary = indexMod.normalizeAgyUsage(
+		const uBoundary = indexMod.splitAgyUsage(
 			{ inputTokens: 500_000, cachedReadTokens: 500_000, cachedWriteTokens: 500_000, outputTokens: 1000 },
 			1_048_576,
-		);
+		).usage;
 		assert.ok(uBoundary.input + uBoundary.cacheRead + uBoundary.cacheWrite <= 1_048_576);
 		assert.equal(
 			isContextOverflow({ role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uBoundary }, 1_048_576),
 			false,
 		);
 
-		const uTrueOverflow = indexMod.normalizeAgyUsage(
+		const uTrueOverflow = indexMod.splitAgyUsage(
 			{ inputTokens: 200_000, cachedReadTokens: 2_000_000, cachedWriteTokens: 0, outputTokens: 1000 },
 			1_060_000,
-		);
+		).usage;
 		assert.equal(
 			isContextOverflow({ role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uTrueOverflow }, 1_048_576),
 			true,
 		);
 
-		const uSingle = indexMod.normalizeAgyUsage(
-			{ inputTokens: 2302, outputTokens: 903, cachedReadTokens: 155229, cachedWriteTokens: 0 },
-			158112,
-		);
+		const uSingle = splitSingle.usage;
 		assert.equal(uSingle.input, 2302);
 		assert.equal(uSingle.cacheRead, 155229);
 		assert.equal(uSingle.totalTokens, 158112);
 
-		const nextUsage = indexMod.normalizeAgyUsage(
+		const nextUsage = indexMod.splitAgyUsage(
 			{ inputTokens: 113686, outputTokens: 38398, cachedReadTokens: 1396378, cachedWriteTokens: 0 },
 			160000,
-		);
+		).usage;
 		const nextMsg = { role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: nextUsage, timestamp: 2000 };
 		const miss = detectCacheMiss([{ type: "message", message: multiMsg }], nextMsg, { getModel: () => undefined });
 		assert.ok(!miss || miss.missedTokens < 20_000);
@@ -1155,7 +1152,7 @@ try {
 		const mock5 = createMockPi();
 		indexMod.default(mock5.pi);
 		const cfg5 = mock5.getProvider().config;
-		await mock5.handlers.get("session_start")?.({}, {
+		await mock5.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-5", getBranch: () => [], getEntries: () => [] },
@@ -1245,7 +1242,7 @@ try {
 		// Verify --disable-telemetry was passed to agy acp spawns
 		const spawnLines = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("spawn:"));
 		assert.ok(spawnLines.length > 0 && spawnLines.every((l) => l.includes("--disable-telemetry")));
-		await mock5.handlers.get("session_shutdown")?.();
+		await mock5.handlers.get("session_shutdown")();
 
 		// Accounting failure must not turn an already completed write into a failed assistant turn.
 		process.env.FAKE_AGY_MODE = "usage_write_failure";
@@ -1293,7 +1290,7 @@ try {
 		const mock5b = createMockPi();
 		indexMod.default(mock5b.pi);
 		const cfg5b = mock5b.getProvider().config;
-		await mock5b.handlers.get("session_start")?.({}, {
+		await mock5b.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-5b", getBranch: () => [], getEntries: () => [] },
@@ -1318,7 +1315,7 @@ try {
 		assert.equal(cancelUsageRecords.length, 1);
 		assert.equal(cancelUsageRecords[0].record.usage.input, 900);
 		assert.equal(cancelUsageRecords[0].record.usage.output, 0);
-		await mock5b.handlers.get("session_shutdown")?.();
+		await mock5b.handlers.get("session_shutdown")();
 
 		// ACP exits instead of acknowledging session/cancel. Keep the completed action and Pi's canonical abort.
 		process.env.FAKE_AGY_MODE = "abort_exit";
@@ -1346,7 +1343,7 @@ try {
 		const mock5c = createMockPi();
 		indexMod.default(mock5c.pi);
 		const cfg5c = mock5c.getProvider().config;
-		await mock5c.handlers.get("session_start")?.({}, {
+		await mock5c.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-5c", getBranch: () => [], getEntries: () => [] },
@@ -1374,7 +1371,7 @@ try {
 		assert.ok(toolUseMsg && toolUseMsg.stopReason === "toolUse");
 		assert.equal(toolUseMsg.usage.totalTokens, 0);
 		// Abort while paused via agent_end -> rejects MCP call -> ACP returns cancelled with usage
-		await mock5c.handlers.get("agent_end")?.();
+		await mock5c.handlers.get("agent_end")();
 		const deadline5c = Date.now() + 2000;
 		while (Date.now() < deadline5c && !mock5c.events.some((e) => e.kind === "appendUsage")) {
 			await new Promise((r) => setTimeout(r, 20));
@@ -1396,14 +1393,14 @@ try {
 		const expectedPausedCost =
 			(1000 * model5c.cost.input + 20 * model5c.cost.output + 300 * model5c.cost.cacheRead) / 1_000_000;
 		assert.ok(Math.abs(pausedUsageRecords[0].record.usage.cost.total - expectedPausedCost) < 1e-9);
-		await mock5c.handlers.get("session_shutdown")?.();
+		await mock5c.handlers.get("session_shutdown")();
 
 		// Paused MCP cancel with used=0 must price rawPrompt at the same tier as a normal turn (not base tier via used=0)
 		process.env.FAKE_AGY_MODE = "mcp_cancel_zero_used";
 		const mock5z = createMockPi();
 		indexMod.default(mock5z.pi);
 		const cfg5z = mock5z.getProvider().config;
-		await mock5z.handlers.get("session_start")?.({}, {
+		await mock5z.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-5z", getBranch: () => [], getEntries: () => [] },
@@ -1426,7 +1423,7 @@ try {
 		const ids = [toolUseMsg.content[0].id, otherToolUse.content[0].id];
 		for (const id of ids) assert.match(id, /^pi_mcp_[0-9a-f-]{36}$/);
 		assert.notEqual(ids[0], ids[1]);
-		await mock5z.handlers.get("agent_end")?.();
+		await mock5z.handlers.get("agent_end")();
 		const deadline5z = Date.now() + 2000;
 		while (Date.now() < deadline5z && !mock5z.events.some((e) => e.kind === "appendUsage")) {
 			await new Promise((r) => setTimeout(r, 20));
@@ -1437,7 +1434,7 @@ try {
 			Math.abs(zeroUsedRecs[0].record.usage.cost.total - 1.2) < 1e-6,
 			`Expected high-tier cost 1.2 for used=0 paused cancel, got ${zeroUsedRecs[0].record.usage.cost.total}`,
 		);
-		await mock5z.handlers.get("session_shutdown")?.();
+		await mock5z.handlers.get("session_shutdown")();
 		process.env.FAKE_AGY_MODE = "mcp_cancel_usage";
 
 		// A failed action append must not suppress usage recording or either warning.
@@ -1445,7 +1442,7 @@ try {
 		indexMod.default(mock5d.pi);
 		const cfg5d = mock5d.getProvider().config;
 		const warnNotices = [];
-		await mock5d.handlers.get("session_start")?.({}, {
+		await mock5d.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: true,
 			ui: { setWidget() {}, notify: (msg, type) => warnNotices.push({ msg, type }) },
@@ -1457,7 +1454,7 @@ try {
 			if (ev.type === "error") throw new Error("stream5d error: " + ev.error?.errorMessage);
 		}
 		mock5d.pi.appendEntry = () => { throw new Error("disk full"); };
-		await mock5d.handlers.get("agent_end")?.();
+		await mock5d.handlers.get("agent_end")();
 		const deadline5d = Date.now() + 2000;
 		while (Date.now() < deadline5d && warnNotices.length === 0) {
 			await new Promise((r) => setTimeout(r, 20));
@@ -1466,13 +1463,13 @@ try {
 			{ type: "warning", msg: "Failed to record finished agy actions: disk full" },
 			{ type: "warning", msg: "Failed to record cancelled agy usage: usage write failed" },
 		]);
-		await mock5d.handlers.get("session_shutdown")?.();
+		await mock5d.handlers.get("session_shutdown")();
 
 		// Headless mode (hasUI: false) surfaces the same warning to stderr without touching stdout
 		const mock5e = createMockPi({ throwOnAppendUsage: true });
 		indexMod.default(mock5e.pi);
 		const cfg5e = mock5e.getProvider().config;
-		await mock5e.handlers.get("session_start")?.({}, {
+		await mock5e.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-5e", getBranch: () => [], getEntries: () => [] },
@@ -1489,7 +1486,7 @@ try {
 			})) {
 				if (ev.type === "error") throw new Error("stream5e error: " + ev.error?.errorMessage);
 			}
-			await mock5e.handlers.get("agent_end")?.();
+			await mock5e.handlers.get("agent_end")();
 			const deadline5e = Date.now() + 2000;
 			while (Date.now() < deadline5e && !stderrChunks.some((c) => c.includes("usage write failed"))) {
 				await new Promise((r) => setTimeout(r, 20));
@@ -1498,7 +1495,7 @@ try {
 			process.stderr.write = origStderrWrite;
 		}
 		assert.ok(stderrChunks.some((c) => c.includes("[pi-gravity] Failed to record cancelled agy usage: usage write failed")));
-		await mock5e.handlers.get("session_shutdown")?.();
+		await mock5e.handlers.get("session_shutdown")();
 		console.log("TEST_5_USAGE_NORMALIZATION_OK");
 	}
 
@@ -1510,7 +1507,7 @@ try {
 		const mock6 = createMockPi();
 		indexMod.default(mock6.pi);
 		const cfg6 = mock6.getProvider().config;
-		await mock6.handlers.get("session_start")?.({}, {
+		await mock6.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-6", getBranch: () => [], getEntries: () => [] },
@@ -1539,7 +1536,7 @@ try {
 		const logText = fs.readFileSync(spawnCountFile, "utf8");
 		assert.ok(logText.includes("prompt:sess-1:direct"));
 		assert.ok(logText.includes("prompt:sess-2:handoff"));
-		await mock6.handlers.get("session_shutdown")?.();
+		await mock6.handlers.get("session_shutdown")();
 
 		// Reopen the first turn's persisted watermark on a new client; resume is tried before load.
 		const saved = mock6.events.find((e) => e.customType === "pi-gravity-sync");
@@ -1600,7 +1597,7 @@ try {
 		const mock6b = createMockPi();
 		indexMod.default(mock6b.pi);
 		const cfg6b = mock6b.getProvider().config;
-		await mock6b.handlers.get("session_start")?.({}, {
+		await mock6b.handlers.get("session_start")({}, {
 			cwd: tmpDir,
 			hasUI: false,
 			sessionManager: { getSessionId: () => "pi-sess-6b", getBranch: () => [], getEntries: () => [] },
@@ -1634,7 +1631,7 @@ try {
 		assert.equal(ca2.content[0].text, "Chat on sess-1");
 		const sumLogs = fs.readFileSync(spawnCountFile, "utf8").split(/\r?\n/).filter((l) => l.startsWith("summary_prompt:"));
 		assert.deepEqual(sumLogs, ["summary_prompt:sess-1:direct", "summary_prompt:sess-1:direct"]);
-		await mock6b.handlers.get("session_shutdown")?.();
+		await mock6b.handlers.get("session_shutdown")();
 		console.log("TEST_6_STALE_SESSION_RECOVERY_OK");
 	}
 
@@ -2033,7 +2030,10 @@ try {
 			cwd: tmpDir, hasUI: false,
 			sessionManager: { getSessionId: () => "pi-discovery", getBranch: () => [], getEntries: () => [] },
 		});
-		const listings = { codemode: "<codemode>docs (connecting)</codemode>", mcp_servers: "<mcp_servers>mail</mcp_servers>" };
+		const listings = {
+			codemode: "- mcp__docs (connecting: its tools are not listed yet; a call to one by name waits for it)",
+			mcp_servers: "MCP servers whose tools are not declared to you.\n- mcp__mail (tool_search): Search mail",
+		};
 		const messages = [{
 			role: "system", timestamp: 1, content: "private preamble",
 			sections: { ...listings, rules: "private rules" },
@@ -2057,9 +2057,24 @@ try {
 			assert.ok(initial[0].includes(`${listings.codemode}\n\n${listings.mcp_servers}`));
 			assert.doesNotMatch(initial[0], /private/);
 			assert.deepEqual(await ask("two", { codemode: `  ${listings.codemode}\n` }), []);
-			const updated = await ask("three", { codemode: "<codemode>docs</codemode>", mcp_servers: null });
+
+			// Aborting in onPayload must not mark the new listing as delivered to this session.
+			const docs = "- mcp__docs: Search documentation";
+			messages.push({ role: "system", timestamp: messages.length + 1, content: "", sections: { codemode: docs, mcp_servers: null } });
+			const ctrl = new AbortController();
+			const aborted = await config.streamSimple(config.models[0], {
+				messages: [...messages, { role: "user", timestamp: messages.length + 1, content: "abort" }],
+			}, {
+				signal: ctrl.signal,
+				onPayload: ({ prompt }) => {
+					assert.ok(prompt[0].text.includes(docs));
+					ctrl.abort();
+				},
+			}).result();
+			assert.equal(aborted.stopReason, "aborted");
+			const updated = await ask("three");
 			assert.equal(updated.length, 1);
-			assert.match(updated[0], /<codemode>docs<\/codemode>/);
+			assert.ok(updated[0].includes(docs));
 			assert.doesNotMatch(updated[0], /mail|connecting/);
 			const removed = await ask("four", { codemode: "  " });
 			assert.equal(removed.length, 1);
@@ -2073,7 +2088,7 @@ try {
 			assert.equal(recovered[0], initial[0]);
 			assert.match(recovered[1], /<pi_conversation_history>/);
 			assert.equal(messages.at(-1).content[0].text, "Reply from sess-2");
-			assert.doesNotMatch(JSON.stringify(mock.events), /<codemode>|<mcp_servers>/);
+			assert.doesNotMatch(JSON.stringify(mock.events), /mcp__docs|mcp__mail/);
 
 			let summary;
 			const result = await config.streamSimple(config.models[0], { messages: [
@@ -2082,7 +2097,7 @@ try {
 			] }, { onPayload: (payload) => { summary = payload.prompt; } }).result();
 			assert.equal(result.stopReason, "stop", result.errorMessage);
 			assert.match(summary[0].text, /^You are a context summarization assistant\./);
-			assert.doesNotMatch(JSON.stringify(summary), /<codemode>|<mcp_servers>|pi_tool_discovery/);
+			assert.doesNotMatch(JSON.stringify(summary), /mcp__docs|mcp__mail|pi_tool_discovery/);
 		} finally {
 			await mock.handlers.get("session_shutdown")();
 		}
@@ -2171,5 +2186,7 @@ try {
 	process.chdir(prevCwd);
 	try {
 		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-	} catch {}
+	} catch (err) {
+		process.stderr.write(`Warning: failed to remove ${tmpDir}: ${err.message}\n`);
+	}
 }

@@ -3,28 +3,11 @@ import os from "node:os";
 import path from "node:path";
 
 // Same version format as Pi's managed installer, including prerelease and build tags.
-const releaseVersion = /^(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const releaseVersion = /^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const manifest = (nm) => path.join(nm, "@earendil-works", "pi-ai", "package.json");
 
-function newestFirst([, a, preA], [, b, preB]) {
-	const core = b.localeCompare(a, "en", { numeric: true });
-	if (core || preA === preB) return core;
-	if (!preA || !preB) return preA ? 1 : -1;
-
-	// SemVer: numeric prerelease identifiers precede nonnumeric ones, then compare by value.
-	const left = preA.split(".");
-	const right = preB.split(".");
-	for (let i = 0; i < Math.min(left.length, right.length); i++) {
-		const x = left[i];
-		const y = right[i];
-		if (x === y) continue;
-		const nx = /^\d+$/.test(x);
-		const ny = /^\d+$/.test(y);
-		if (nx !== ny) return nx ? 1 : -1;
-		if (nx && x.length !== y.length) return y.length - x.length;
-		return x < y ? 1 : -1;
-	}
-	return right.length - left.length;
+function newestFirst([, a], [, b]) {
+	return b.localeCompare(a, "en", { numeric: true });
 }
 
 function resolvePiNodeModules() {

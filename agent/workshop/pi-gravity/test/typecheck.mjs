@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { piEntries } from "./pi-runtime.mjs";
 
 const require = createRequire(import.meta.url);
+// Use TypeScript and @types from the sibling pi-sub workspace package.
 const ts = require("../../pi-sub/node_modules/typescript");
 const root = path.resolve(import.meta.dirname, "..");
 const options = {
