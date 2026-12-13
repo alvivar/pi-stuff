@@ -50,12 +50,33 @@ export interface AgyToolRecord {
 	durationMs?: number;
 }
 
+export function isAgyToolFinished(t: AgyToolRecord): boolean {
+	return t.status === "completed" || t.status === "failed";
+}
+
+export function isAgyToolFailed(t: AgyToolRecord): boolean {
+	return t.status === "failed" || (t.exitCode !== undefined && t.exitCode !== 0);
+}
+
+export function countAgyToolOutcomes(tools: AgyToolRecord[]) {
+	let completedCount = 0;
+	let failedCount = 0;
+	for (const tool of tools) {
+		if (isAgyToolFailed(tool)) failedCount++;
+		else if (isAgyToolFinished(tool)) completedCount++;
+	}
+	return { completedCount, failedCount };
+}
+
 export interface AgyActionsEntryData {
 	assistantTimestamp: number;
 	tools: AgyToolRecord[];
 	// Successful paths not already represented by a stored card of the same operation kind.
 	extraFileOps?: Partial<Record<keyof CompactionFileOpsLike, string[]>>;
 	totalCount?: number;
+	// Both counts are stored when the card omits actions.
+	completedCount?: number;
+	failedCount?: number;
 	durationMs?: number;
 }
 
@@ -300,9 +321,7 @@ function formatToolSummaryForTranscript(tools: AgyToolRecord[], totalCount?: num
 	const total = Math.max(totalCount ?? tools.length, tools.length);
 	const shown = tools.slice(0, MAX_TOOL_SUMMARY_ITEMS);
 	const lines = shown.map((t) => {
-		const failed = t.status === "failed" || (t.exitCode !== undefined && t.exitCode !== 0);
-		const completed = !failed && t.status === "completed";
-		const icon = failed ? "✗" : completed ? "✓" : "…";
+		const icon = isAgyToolFailed(t) ? "✗" : isAgyToolFinished(t) ? "✓" : "…";
 		const kind = t.kind ? `${t.kind}: ` : "";
 		const exitNote = t.exitCode !== undefined && t.exitCode !== 0 ? ` (exit ${t.exitCode})` : "";
 		return `- ${icon} ${kind}${t.target || t.title || t.name || "tool"}${exitNote}`;
@@ -322,7 +341,17 @@ export function collectBranchAgyActions(
 		if (entry.type !== "custom" || entry.customType !== actionsEntryType) continue;
 		const data = entry.data as AgyActionsEntryData | undefined;
 		if (typeof data?.assistantTimestamp === "number" && Array.isArray(data.tools) && data.tools.length > 0) {
-			map.set(data.assistantTimestamp, data);
+			const previous = map.get(data.assistantTimestamp);
+			if (!previous) {
+				map.set(data.assistantTimestamp, data);
+				continue;
+			}
+			// Cancelling a paused MCP turn can add a second card to the same handoff message.
+			map.set(data.assistantTimestamp, {
+				assistantTimestamp: data.assistantTimestamp,
+				tools: [...previous.tools, ...data.tools],
+				totalCount: (previous.totalCount ?? previous.tools.length) + (data.totalCount ?? data.tools.length),
+			});
 		}
 	}
 	return map;
@@ -366,8 +395,7 @@ export interface CompactionFileOpsLike {
  * or `undefined` if failed, unfinished, or not a file read/write/edit tool.
  */
 export function getAgyFileOpKind(tool: AgyToolRecord): keyof CompactionFileOpsLike | undefined {
-	const succeeded = tool.status === "completed" && (tool.exitCode === undefined || tool.exitCode === 0);
-	if (!succeeded) return undefined;
+	if (!isAgyToolFinished(tool) || isAgyToolFailed(tool)) return undefined;
 	if (tool.name === "write_file") return "written";
 	if (tool.kind === "edit" || tool.name === "edit_file") return "edited";
 	if (tool.kind === "read" || tool.name === "read_file") return "read";

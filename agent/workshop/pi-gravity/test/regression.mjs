@@ -19,6 +19,7 @@ const jiti = createJiti(import.meta.url, {
 
 const indexMod = await jiti.import(path.join(EXT_DIR, "index.ts"));
 const toolUi = await jiti.import(path.join(EXT_DIR, "tool-ui.ts"));
+const { buildNextSyncState, buildPromptPlan, collectBranchAgyActions } = await jiti.import(path.join(EXT_DIR, "context-sync.ts"));
 
 const themeStub = {
 	fg: (_token, text) => text,
@@ -160,6 +161,15 @@ const renderOpts = (expanded) => ({
 	assert.ok(rendered.includes("legacy-title"));
 	assert.ok(!rendered.includes("Showing lines 1-44"));
 	assert.ok(rendered.includes("EACCES: permission denied"));
+
+	const widget = toolUi.createLiveToolWidget({ requestRender() {} }, themeStub, {
+		startedAt: Date.now(), tools: [], plan: [{ content: "Inspect", status: "in_progress" }],
+	});
+	try {
+		assert.match(widget.render(100).join("\n"), /⠋ agy · working/);
+	} finally {
+		widget.dispose();
+	}
 
 	console.log("TEST_1_TOOL_UI_OK");
 }
@@ -388,7 +398,7 @@ rl.on("line", async (line) => {
 			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Chat on " + sid } } },
 		});
 		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
-	} else if (msg.method === "session/prompt" && (mode === "cancelled_usage" || mode === "usage_write_failure")) {
+	} else if (msg.method === "session/prompt" && (mode === "cancelled_usage" || mode === "usage_write_failure" || mode === "abort_exit")) {
 		const sid = msg.params.sessionId;
 		send({
 			jsonrpc: "2.0", method: "session/update",
@@ -397,6 +407,10 @@ rl.on("line", async (line) => {
 				rawInput: { Path: path.join(process.cwd(), "src", "saved.ts") },
 			} },
 		});
+		if (mode === "abort_exit") {
+			fs.appendFileSync(countFile, "abort_exit:ready\\n");
+			return;
+		}
 		if (mode === "cancelled_usage") {
 			send({
 				jsonrpc: "2.0", method: "session/update",
@@ -417,6 +431,7 @@ rl.on("line", async (line) => {
 			result: { stopReason: mode === "cancelled_usage" ? "cancelled" : "end_turn", usage: { inputTokens: 1000, outputTokens: 20 } },
 		});
 	} else if (msg.method === "session/cancel") {
+		if (mode === "abort_exit") process.exit(1);
 		fs.appendFileSync(countFile, "session/cancel:" + mode + "\\n");
 	} else if (msg.method === "session/prompt" && mode === "cumulative_usage") {
 		const sid = msg.params.sessionId;
@@ -444,7 +459,7 @@ rl.on("line", async (line) => {
 				},
 			},
 		});
-	} else if (msg.method === "session/prompt" && mode === "overflow_actions") {
+	} else if (msg.method === "session/prompt" && (mode === "overflow_actions" || mode === "overflow_success")) {
 		let id = 0;
 		function action(name, file, status = "completed") {
 			send({
@@ -456,6 +471,7 @@ rl.on("line", async (line) => {
 			});
 		}
 		for (let i = 0; i <= 50; i++) action("write_file", "write-" + i);
+		if (mode === "overflow_success") return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
 		action("read_file", "write-0"); // Same path, different operation.
 		action("edit_file", "after cap  v2.ts");
 		action("write_file", "write-0"); // Already on a card.
@@ -589,6 +605,16 @@ rl.on("line", async (line) => {
 			lazyMcpUpdate("other", "mcp_pi_ping", "in_progress");
 			lazyMcpUpdate("other", "mcp_pi_ping", "completed");
 			lazyMcpUpdate("pi", "link_send", "in_progress");
+			for (const action of [
+				{ toolCallId: "file", name: "write_file", title: "File src/mcp_pi_ping.ts", rawInput: { Path: "src/mcp_pi_ping.ts" } },
+				{ toolCallId: "eager", name: "mcp_pi_ping" },
+				{ toolCallId: "title-only", title: "Run mcp_pi_ping" },
+			]) {
+				send({
+					jsonrpc: "2.0", method: "session/update",
+					params: { sessionId: sid, update: { sessionUpdate: "tool_call", status: "completed", ...action } },
+				});
+			}
 		}
 		await new Promise((r) => setTimeout(r, 25));
 
@@ -600,6 +626,13 @@ rl.on("line", async (line) => {
 			return;
 		}
 		if (mcpRes?.error) {
+			// A spanning action finishes while the Pi stream is paused, before ACP confirms cancellation.
+			if (mode === "mcp_cancel_usage") {
+				send({
+					jsonrpc: "2.0", method: "session/update",
+					params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "span1", status: "completed" } },
+				});
+			}
 			const cancelledResult =
 				mode === "mcp_cancel_usage"
 					? { stopReason: "cancelled", usage: { inputTokens: 1000, outputTokens: 20, cachedReadTokens: 300, cachedWriteTokens: 0 } }
@@ -673,9 +706,6 @@ function createMockPi(opts = {}) {
 			handlers.set(event, fn);
 		},
 		appendEntry(customType, data) {
-			if (opts.throwOnAppend && customType === "pi-gravity-actions") {
-				throw new Error("disk full");
-			}
 			events.push({ kind: "appendEntry", customType, data, at: Date.now() });
 		},
 		appendUsage(record) {
@@ -954,7 +984,8 @@ try {
 		assert.ok(readLogLines().includes(`serverVersion:${pkgVersion}`), "MCP serverInfo.version must match package.json");
 		const card1Entries = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
 		assert.equal(card1Entries.length, 1);
-		assert.deepEqual(card1Entries[0].data.tools.map((t) => t.id), ["read1", "lazy-other"]);
+		assert.deepEqual(card1Entries[0].data.tools.map((t) => t.id), ["read1", "lazy-other", "file"]);
+		assert.equal(card1Entries[0].data.tools[2].filePath, "src/mcp_pi_ping.ts");
 		assert.equal(card1Entries[0].data.tools[0].target, "pre.ts");
 		assert.equal(card1Entries[0].data.tools[1].title, "MCP Tool mcp_pi_ping");
 
@@ -996,8 +1027,13 @@ try {
 	// TEST 4: appendEntry throw during MCP flush emits error cleanly (no hang)
 	// =========================================================================
 	{
-		process.env.FAKE_AGY_MODE = "mcp_turn";
-		const mock4 = createMockPi({ throwOnAppend: true });
+		process.env.FAKE_AGY_MODE = "mcp_cancel_zero_used";
+		const mock4 = createMockPi();
+		let attempts = 0;
+		mock4.pi.appendEntry = () => {
+			attempts++;
+			throw new Error("disk full");
+		};
 		indexMod.default(mock4.pi);
 		const cfg4 = mock4.getProvider().config;
 		await mock4.handlers.get("session_start")?.({}, {
@@ -1029,6 +1065,13 @@ try {
 		assert.ok(errEv);
 		assert.equal(errEv.reason, "error");
 		assert.equal(errEv.error.errorMessage, "disk full");
+		// Usage is recorded after the cancellation flush, which must not retry the failed entry.
+		const deadline = Date.now() + 2000;
+		while (!mock4.events.some((e) => e.kind === "appendUsage")) {
+			assert.ok(Date.now() < deadline, "No usage after failed action flush");
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		assert.equal(attempts, 1);
 
 		await mock4.handlers.get("session_shutdown")?.();
 		console.log("TEST_4_MCP_FLUSH_ERROR_OK");
@@ -1277,6 +1320,27 @@ try {
 		assert.equal(cancelUsageRecords[0].record.usage.output, 0);
 		await mock5b.handlers.get("session_shutdown")?.();
 
+		// ACP exits instead of acknowledging session/cancel. Keep the completed action and Pi's canonical abort.
+		process.env.FAKE_AGY_MODE = "abort_exit";
+		const exiting = createMockPi();
+		indexMod.default(exiting.pi);
+		const exitConfig = exiting.getProvider().config;
+		const controller = new AbortController();
+		try {
+			const result = exitConfig.streamSimple(exitConfig.models[0], {
+				messages: [{ role: "user", content: "Abort", timestamp: Date.now() }],
+			}, { signal: controller.signal }).result();
+			await waitForLog("abort_exit:ready");
+			controller.abort();
+			const aborted = await result;
+			assert.equal(aborted.stopReason, "aborted");
+			assert.equal(aborted.errorMessage, "Request was aborted");
+			assert.deepEqual(exiting.events.map((e) => e.customType), ["pi-gravity-actions"]);
+			assert.equal(exiting.events[0].data.tools[0].id, "saved");
+		} finally {
+			await exiting.handlers.get("session_shutdown")();
+		}
+
 		// Cancelled while paused awaiting a Pi MCP toolResult (turn.stream === null) must record full ACP usage
 		process.env.FAKE_AGY_MODE = "mcp_cancel_usage";
 		const mock5c = createMockPi();
@@ -1315,6 +1379,13 @@ try {
 		while (Date.now() < deadline5c && !mock5c.events.some((e) => e.kind === "appendUsage")) {
 			await new Promise((r) => setTimeout(r, 20));
 		}
+		assert.ok(!mock5c.events.some((e) => e.customType === "pi-gravity-sync"));
+		const cards = mock5c.events.filter((e) => e.customType === "pi-gravity-actions");
+		assert.deepEqual(cards.map((e) => e.data.tools.map((t) => t.id)), [["read1"], ["span1"]]);
+		const merged = collectBranchAgyActions(cards.map((e) => ({ ...e, type: "custom" })), "pi-gravity-actions");
+		const handoff = merged.get(toolUseMsg.timestamp);
+		assert.equal(handoff.totalCount, 2);
+		assert.deepEqual(handoff.tools.map((t) => t.id), ["read1", "span1"]);
 		const pausedUsageRecords = mock5c.events.filter((e) => e.kind === "appendUsage");
 		assert.equal(pausedUsageRecords.length, 1);
 		assert.equal(pausedUsageRecords[0].record.kind, "agy_rounds");
@@ -1347,11 +1418,14 @@ try {
 				tiers: [{ inputTokensAbove: 200_000, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 0 }],
 			},
 		};
-		for await (const ev of cfg5z.streamSimple(tieredCancelModel, {
+		const otherToolUse = await cfg5z.streamSimple(tieredCancelModel, {
 			messages: [sys5c, { role: "user", content: "Pause with used=0", timestamp: Date.now() }],
-		})) {
-			if (ev.type === "error") throw new Error("stream5z error: " + ev.error?.errorMessage);
-		}
+		}).result();
+		assert.equal(otherToolUse.stopReason, "toolUse", otherToolUse.errorMessage);
+		// Reopening Pi creates a new extension instance, but exported results still use the IDs as keys.
+		const ids = [toolUseMsg.content[0].id, otherToolUse.content[0].id];
+		for (const id of ids) assert.match(id, /^pi_mcp_[0-9a-f-]{36}$/);
+		assert.notEqual(ids[0], ids[1]);
 		await mock5z.handlers.get("agent_end")?.();
 		const deadline5z = Date.now() + 2000;
 		while (Date.now() < deadline5z && !mock5z.events.some((e) => e.kind === "appendUsage")) {
@@ -1366,7 +1440,7 @@ try {
 		await mock5z.handlers.get("session_shutdown")?.();
 		process.env.FAKE_AGY_MODE = "mcp_cancel_usage";
 
-		// If appendUsage throws during paused cancel, surface a warning notification instead of dropping it silently
+		// A failed action append must not suppress usage recording or either warning.
 		const mock5d = createMockPi({ throwOnAppendUsage: true });
 		indexMod.default(mock5d.pi);
 		const cfg5d = mock5d.getProvider().config;
@@ -1382,14 +1456,16 @@ try {
 		})) {
 			if (ev.type === "error") throw new Error("stream5d error: " + ev.error?.errorMessage);
 		}
+		mock5d.pi.appendEntry = () => { throw new Error("disk full"); };
 		await mock5d.handlers.get("agent_end")?.();
 		const deadline5d = Date.now() + 2000;
 		while (Date.now() < deadline5d && warnNotices.length === 0) {
 			await new Promise((r) => setTimeout(r, 20));
 		}
-		assert.equal(warnNotices.length, 1);
-		assert.equal(warnNotices[0].type, "warning");
-		assert.ok(warnNotices[0].msg.includes("usage write failed"));
+		assert.deepEqual(warnNotices, [
+			{ type: "warning", msg: "Failed to record finished agy actions: disk full" },
+			{ type: "warning", msg: "Failed to record cancelled agy usage: usage write failed" },
+		]);
 		await mock5d.handlers.get("session_shutdown")?.();
 
 		// Headless mode (hasUI: false) surfaces the same warning to stderr without touching stdout
@@ -1783,6 +1859,19 @@ try {
 			read: ["write-0"], written: ["write-50"], edited: ["after cap  v2.ts"],
 		});
 
+		function cardHeader(data, expectedBg) {
+			let background;
+			const theme = { ...themeStub, bg: (token, row) => { background = token; return row; } };
+			const lines = toolUi.renderAgyActionsEntry(data, renderOpts(false), theme).render(140);
+			assert.equal(background, expectedBg);
+			return lines.find((line) => line.includes("agy ·"));
+		}
+		const success = await runActionSegment("overflow_success");
+		assert.match(cardHeader(success.data, "toolSuccessBg"), /✓ agy · 51 actions/);
+		assert.match(cardHeader(overflow.data, "toolPendingBg"), /58 actions \(1 failed\)/);
+		const legacy = { tools: success.data.tools, totalCount: 51 };
+		assert.match(cardHeader(legacy, "toolSuccessBg"), /✓ agy · 51 actions/);
+
 		const pad = "x".repeat(400);
 		// Sequence simulating a branch AFTER compaction #1 kept tail starting at u2 (physically before c1):
 		//   u1 -> a1 (compacted in c1) -> u2 -> act2(retained.ts) -> a2 -> c1(firstKeptEntryId=u2) -> u3 -> act3 -> a3 -> overflow turn -> u4 -> act4 -> a4
@@ -2002,7 +2091,6 @@ try {
 
 	// TEST 11: Only an unchanged conversation prefix can reuse the ACP session.
 	{
-		const { buildNextSyncState, buildPromptPlan } = await jiti.import(path.join(EXT_DIR, "context-sync.ts"));
 		const text = (text) => ({ type: "text", text });
 		const image = (suffix) => ({ type: "image", mimeType: "image/png", data: "A".repeat(32) + suffix });
 		const user = { role: "user", content: [text("Inspect"), image("AAAA")] };

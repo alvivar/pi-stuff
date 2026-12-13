@@ -7,7 +7,13 @@
 import * as path from "node:path";
 import type { EntryRenderOptions, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, type Component, type TUI, TruncatedText } from "@earendil-works/pi-tui";
-import type { AgyActionsEntryData, AgyToolRecord } from "./context-sync.ts";
+import {
+	type AgyActionsEntryData,
+	type AgyToolRecord,
+	countAgyToolOutcomes,
+	isAgyToolFailed,
+	isAgyToolFinished,
+} from "./context-sync.ts";
 
 export interface AgyPlanEntry {
 	content: string;
@@ -70,6 +76,17 @@ function stripControlChars(text: string): string {
 		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 }
 
+const TOOL_VERBS: Record<string, string> = {
+	read_file: "read",
+	edit_file: "edit",
+	write_file: "write",
+	run_command: "bash",
+	grep_search: "search",
+	find_by_name: "find",
+	search_web: "web",
+	manage_task: "task",
+};
+
 function resolveVerb(kind?: string, name?: string): string {
 	switch (kind) {
 		case "read":
@@ -85,19 +102,7 @@ function resolveVerb(kind?: string, name?: string): string {
 		case "delete":
 			return "delete";
 	}
-	if (name) {
-		const map: Record<string, string> = {
-			read_file: "read",
-			edit_file: "edit",
-			write_file: "write",
-			run_command: "bash",
-			grep_search: "search",
-			find_by_name: "find",
-			search_web: "web",
-			manage_task: "task",
-		};
-		return map[name] ?? name;
-	}
+	if (name) return TOOL_VERBS[name] ?? name;
 	return kind || "tool";
 }
 
@@ -225,11 +230,8 @@ export function upsertAcpToolRecord(
 	if (exitCode !== undefined) record.exitCode = exitCode;
 	if (outputPreview !== undefined) record.outputPreview = outputPreview;
 	const isRead = record.kind === "read" || record.name === "read_file";
-	const isFailed = record.status === "failed" || (record.exitCode !== undefined && record.exitCode !== 0);
-	if (isRead && !isFailed && record.status === "completed") {
-		delete record.outputPreview;
-	}
-	if (record.status === "completed" || record.status === "failed") {
+	if (isAgyToolFinished(record)) {
+		if (isRead && !isAgyToolFailed(record)) delete record.outputPreview;
 		const start = id ? startedAtMap.get(id) : undefined;
 		if (start !== undefined && record.durationMs === undefined) {
 			record.durationMs = Math.max(0, now - start);
@@ -248,11 +250,9 @@ function formatToolRow(
 	spinnerFrame?: string,
 	showDuration = false,
 ): string {
-	const isFailed = t.status === "failed" || (t.exitCode !== undefined && t.exitCode !== 0);
-	const isDone = t.status === "completed" || t.status === "failed";
-	const icon = isFailed
+	const icon = isAgyToolFailed(t)
 		? theme.fg("error", "✗")
-		: isDone
+		: isAgyToolFinished(t)
 			? theme.fg("success", "✓")
 			: theme.fg("warning", spinnerFrame ?? "…");
 
@@ -284,27 +284,29 @@ export function createLiveToolWidget(tui: TUI, theme: Theme, state: LiveToolTurn
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let cachedBox: Box | undefined;
 
-	const hasActiveTool = () => state.tools.some((t) => t.status !== "completed" && t.status !== "failed");
+	const background = makeBgFn(theme, "toolPendingBg");
+	const isRunning = () => state.tools.length === 0 ? state.plan.length > 0 : !state.tools.every(isAgyToolFinished);
 
 	const syncTimer = () => {
-		if (hasActiveTool() && !timer) {
+		const running = isRunning();
+		if (running && !timer) {
 			timer = setInterval(() => {
 				frame = (frame + 1) % SPINNER_FRAMES.length;
 				cachedBox = undefined;
 				tui.requestRender();
 			}, 100);
-		} else if (!hasActiveTool() && timer) {
+		} else if (!running && timer) {
 			clearInterval(timer);
 			timer = undefined;
 		}
 	};
 
 	const buildBox = (): Box => {
-		const box = new Box(1, 1, makeBgFn(theme, "toolPendingBg"));
-		const running = hasActiveTool();
+		const box = new Box(1, 1, background);
+		const running = isRunning();
 		const spinner = SPINNER_FRAMES[frame]!;
 		const total = state.tools.length;
-		const done = state.tools.filter((t) => t.status === "completed" || t.status === "failed").length;
+		const done = state.tools.filter(isAgyToolFinished).length;
 		const elapsed = formatDuration(Math.max(0, Date.now() - state.startedAt));
 
 		const headerIcon = running ? theme.fg("warning", spinner) : theme.fg("success", "✓");
@@ -362,11 +364,11 @@ export function renderAgyActionsEntry(
 	if (!tools || tools.length === 0) return undefined;
 
 	const totalCount = Math.max(data.totalCount ?? tools.length, tools.length);
-	const isFailed = (t: AgyToolRecord) => t.status === "failed" || (t.exitCode !== undefined && t.exitCode !== 0);
-	const failedCount = tools.filter(isFailed).length;
-	const completedCount = tools.filter((t) => !isFailed(t) && t.status === "completed").length;
-	const allFailed = failedCount === totalCount;
-	const allCompleted = completedCount === totalCount;
+	const hasCounts = data.completedCount !== undefined;
+	const { completedCount, failedCount } = hasCounts ? data : countAgyToolOutcomes(tools);
+	const counted = hasCounts ? totalCount : tools.length;
+	const allFailed = failedCount === counted;
+	const allCompleted = completedCount === counted;
 	const bgToken = allFailed ? "toolErrorBg" : allCompleted ? "toolSuccessBg" : "toolPendingBg";
 	const box = new Box(1, 1, makeBgFn(theme, bgToken));
 
@@ -376,7 +378,7 @@ export function renderAgyActionsEntry(
 			? theme.fg("success", "✓")
 			: theme.fg("warning", "…");
 	const countLabel = `${totalCount} ${totalCount === 1 ? "action" : "actions"}`;
-	const failedPart = failedCount > 0 && !allFailed ? ` ${theme.fg("warning", `(${failedCount} failed)`)}` : "";
+	const failedPart = failedCount && !allFailed ? ` ${theme.fg("warning", `(${failedCount} failed)`)}` : "";
 	const durationPart = data.durationMs !== undefined ? ` · ${formatDuration(data.durationMs)}` : "";
 	const hasExpandableDetail =
 		totalCount > MAX_COLLAPSED_ROWS || tools.some((t) => Boolean(t.outputPreview) || t.durationMs !== undefined);
