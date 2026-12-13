@@ -4,8 +4,8 @@
  * Pi is the source of truth for conversation branches (/tree, /fork, /compact, model switches).
  * We store a watermark (sessionId, piSessionId, syncedCount, prefixHash) on each branch,
  * plus a write-ahead `pending` marker before mutating an existing ACP session:
- *  - Consecutive agy turns: branch watermark valid & prefix matches -> send only the latest user message.
- *  - Handoff from another model -> agy: branch watermark valid & prefix matches -> send delta + latest message.
+ *  - Consecutive agy turns: branch watermark valid & prefix matches -> send only the incoming turn.
+ *  - Handoff from another model -> agy: branch watermark valid & prefix matches -> send delta + incoming turn.
  *  - Branch rollback (/tree), /fork, interrupted turn, compaction, or cwd change -> start a fresh agy session.
  */
 import { createHash } from "node:crypto";
@@ -73,42 +73,29 @@ const SUMMARY_PREFIXES = [
 	"The following is a summary of a branch that this conversation came back from:",
 ];
 
-export function nonSystemMessages(messages: Message[]): Message[] {
+function nonSystemMessages(messages: Message[]): Message[] {
 	return messages.filter((m) => m.role !== "system");
 }
 
 function normalizeMessageForHash(msg: Message): string {
-	if (msg.role === "user") {
-		const blocks: (TextContent | ImageContent)[] =
-			typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content;
-		const parts = blocks.map((b) =>
-			b.type === "text" ? `t:${b.text.trim()}` : `i:${b.mimeType}:${b.data.length}:${b.data.slice(0, 32)}`,
-		);
-		return `u:[${parts.join("|")}]`;
+	const content = typeof msg.content === "string" ? [{ type: "text" as const, text: msg.content }] : msg.content;
+	const blocks = [];
+	// Thinking and provider signatures can disappear across model switches or reloads.
+	for (const block of content) {
+		if (block.type === "text") blocks.push(["text", block.text]);
+		else if (block.type === "image") blocks.push(["image", block.mimeType, block.data]);
+		else if (block.type === "toolCall") blocks.push(["toolCall", block.name, block.id, block.arguments]);
 	}
-	if (msg.role === "assistant") {
-		// Hash only stable text & toolCall names (thinking blocks may be stripped across providers/reloads).
-		const parts: string[] = [];
-		for (const b of msg.content) {
-			if (b.type === "text" && b.text.trim()) parts.push(`t:${b.text.trim()}`);
-			else if (b.type === "toolCall") parts.push(`c:${b.name}:${b.id}`);
-		}
-		return `a:[${parts.join("|")}]`;
-	}
-	if (msg.role === "toolResult") {
-		const text = extractText(msg.content);
-		return `r:${msg.toolName}:${msg.toolCallId}:${msg.isError ? "1" : "0"}:${text.length}:${text.slice(0, 64)}`;
-	}
-	return "s:";
+	const fields = msg.role === "toolResult"
+		? [msg.role, msg.toolName, msg.toolCallId, msg.isError, blocks]
+		: [msg.role, blocks];
+	return JSON.stringify(fields);
 }
 
-export function hashMessages(messages: Message[]): string {
+function hashMessages(messages: Message[]): string {
 	const h = createHash("sha256");
-	for (const m of messages) {
-		h.update(normalizeMessageForHash(m));
-		h.update("\n\x1e\n");
-	}
-	return h.digest("hex").slice(0, 24);
+	for (const m of messages) h.update(normalizeMessageForHash(m)).update("\n");
+	return h.digest("hex");
 }
 
 function extractText(content: string | (TextContent | ImageContent)[]): string {
@@ -137,7 +124,7 @@ function formatMessageForHandoff(msg: Message): string {
 		if (text) lines.push(`Assistant${modelTag}: ${text}`);
 		if (toolCalls.length > 0) {
 			const summary = toolCalls
-				.map((tc: any) => {
+				.map((tc) => {
 					const argHint = tc.arguments?.path ?? tc.arguments?.command ?? tc.arguments?.file_path ?? "";
 					return argHint ? `${tc.name}(${String(argHint).slice(0, 80)})` : tc.name;
 				})
@@ -231,8 +218,16 @@ export function buildPromptPlan(messages: Message[], state: AgySyncState | undef
 	const mode: "continue" | "fresh" = canContinue ? "continue" : "fresh";
 	const unsynced = canContinue ? nonSys.slice(state!.syncedCount) : nonSys;
 
-	const last = unsynced[unsynced.length - 1]!;
-	const prior = unsynced.slice(0, -1);
+	// Pi appends custom context as user messages. Keep the whole incoming turn multimodal.
+	let turnStart = unsynced.length;
+	while (turnStart > 0) {
+		const msg = unsynced[turnStart - 1]!;
+		if (msg.role !== "user" || isPinnedSummary(msg)) break;
+		turnStart--;
+	}
+	// A continuation ending in a tool result still needs that result as its prompt.
+	if (unsynced.at(-1)!.role !== "user") turnStart--;
+	const prior = unsynced.slice(0, turnStart);
 	const blocks: AcpContentBlock[] = [];
 
 	if (prior.length > 0) {
@@ -240,7 +235,7 @@ export function buildPromptPlan(messages: Message[], state: AgySyncState | undef
 		if (contextText) blocks.push({ type: "text", text: contextText });
 	}
 
-	blocks.push(...userMessageToBlocks(last));
+	for (const msg of unsynced.slice(turnStart)) blocks.push(...userMessageToBlocks(msg));
 	if (blocks.length === 0) {
 		blocks.push({ type: "text", text: "(empty message)" });
 	}
@@ -300,7 +295,7 @@ export function buildNextSyncState(
 	};
 }
 
-export function formatToolSummaryForTranscript(tools: AgyToolRecord[], totalCount?: number): string {
+function formatToolSummaryForTranscript(tools: AgyToolRecord[], totalCount?: number): string {
 	if (tools.length === 0) return "";
 	const total = Math.max(totalCount ?? tools.length, tools.length);
 	const shown = tools.slice(0, MAX_TOOL_SUMMARY_ITEMS);

@@ -1975,6 +1975,62 @@ try {
 		}
 		console.log("TEST_10_DISCOVERY_SECTIONS_OK");
 	}
+
+	// TEST 11: Only an unchanged conversation prefix can reuse the ACP session.
+	{
+		const { buildNextSyncState, buildPromptPlan } = await jiti.import(path.join(EXT_DIR, "context-sync.ts"));
+		const text = (text) => ({ type: "text", text });
+		const image = (suffix) => ({ type: "image", mimeType: "image/png", data: "A".repeat(32) + suffix });
+		const user = { role: "user", content: [text("Inspect"), image("AAAA")] };
+		const call = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "1", name: "read", arguments: { options: { start: 1, end: 2 } } }],
+		};
+		const result = {
+			role: "toolResult", toolCallId: "1", toolName: "read", isError: false,
+			content: [text("a".repeat(64) + "x"), image("BBBB")],
+		};
+		const reply = { role: "assistant", content: [{ type: "thinking", thinking: "plan" }, text("Done")] };
+		const next = { role: "user", content: [text("Compare"), image("CCCC")] };
+		const custom = { role: "user", content: "Extra context" };
+		const prefix = [user, call, result, reply];
+		const state = buildNextSyncState([user, call, result], reply, "acp", tmpDir, "pi");
+
+		function modeAfter(edit) {
+			const edited = structuredClone({ user, call, result, reply });
+			edit(edited);
+			return buildPromptPlan([edited.user, edited.call, edited.result, edited.reply, next], state, tmpDir).mode;
+		}
+		assert.equal(modeAfter(({ user }) => { user.content[1] = image("DDDD"); }), "fresh");
+		assert.equal(modeAfter(({ call }) => { call.content[0].arguments.options.end = 3; }), "fresh");
+		assert.equal(modeAfter(({ result }) => { result.content[0] = text("a".repeat(64) + "y"); }), "fresh");
+		assert.equal(modeAfter(({ result }) => { result.content[1] = image("DDDD"); }), "fresh");
+		assert.equal(modeAfter(({ reply }) => { reply.content.shift(); }), "continue");
+		assert.equal(modeAfter(({ reply }) => { reply.content[1].text += " "; }), "fresh");
+
+		const toolEnd = buildPromptPlan([...prefix, next, call, result], state, tmpDir).prompt;
+		assert.equal(toolEnd.length, 2);
+		assert.match(toolEnd[1].text, /^Pi tool result \(read, ok\)/);
+
+		// A trailing custom message must not turn the current image into a history placeholder.
+		const messages = [...prefix, next, custom];
+		const incoming = [...next.content, text(custom.content)];
+		const continued = buildPromptPlan(messages, state, tmpDir);
+		assert.equal(continued.mode, "continue");
+		assert.deepEqual(continued.prompt, incoming);
+		const fresh = buildPromptPlan(messages, undefined, tmpDir);
+		assert.match(fresh.prompt[0].text, /User: Inspect \[1 image attached\]/);
+		assert.deepEqual(fresh.prompt.slice(1), incoming);
+
+		const summary = {
+			role: "user",
+			content: "The conversation history before this point was compacted into the following summary:\nEarlier turns",
+		};
+		const compacted = buildPromptPlan([summary, next, custom], undefined, tmpDir);
+		assert.match(compacted.prompt[0].text, /<pi_conversation_history>.*Earlier turns/s);
+		assert.deepEqual(compacted.prompt.slice(1), incoming);
+		console.log("TEST_11_CONTEXT_SYNC_OK");
+	}
 } finally {
 	process.chdir(prevCwd);
 	try {
