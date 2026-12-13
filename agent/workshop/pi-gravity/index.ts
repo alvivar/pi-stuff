@@ -1,7 +1,7 @@
 /**
  * pi-gravity — bridges Google Antigravity CLI (`agy acp`) into Pi as a model provider.
- * agy runs its own coding tools internally (`--dangerously-skip-permissions` to match Pi),
- * while Pi extension tools (e.g. pi-link) are bridged via a local MCP server into Pi's native tool loop.
+ * `--dangerously-skip-permissions` disables permission prompts for agy's internal tools.
+ * These bypass Pi's `tool_call` hooks. Pi extension tools run in Pi's native tool loop via a local MCP bridge.
  * Env: AGY_BIN (optional path to the `agy` binary).
  */
 import { execFile } from "node:child_process";

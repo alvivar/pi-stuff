@@ -5,6 +5,7 @@
  * We store a watermark (sessionId, piSessionId, syncedCount, prefixHash) on each branch,
  * plus a write-ahead `pending` marker before mutating an existing ACP session:
  *  - Consecutive agy turns: branch watermark valid & prefix matches -> send only the incoming turn.
+ *    index.ts prepends Pi's `codemode` and `mcp_servers` listings only on session open, reconnect, or change.
  *  - Handoff from another model -> agy: branch watermark valid & prefix matches -> send delta + incoming turn.
  *  - Branch rollback (/tree), /fork, interrupted turn, compaction, or cwd change -> start a fresh agy session.
  */

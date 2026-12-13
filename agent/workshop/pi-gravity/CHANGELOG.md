@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+- `agy` receives Pi's `codemode` and `mcp_servers` listings when a session opens or reconnects and whenever the listings change, including a notice when they are cleared. The rest of Pi's system prompt is still not sent to `agy`, and `/compact` and `/tree` summaries omit the listings.
+- Editing earlier messages now reliably invalidates the cached `agy` session. The sync watermark uses SHA-256 over the full message content, including image data, tool arguments, and all text and images in tool results. Thinking blocks remain excluded. Existing conversations start a fresh `agy` session once after upgrading because older sync watermarks no longer match.
+- Images in your new message reach `agy` even when a Pi extension adds context after it.
+- In headless mode (`pi -p` or `--mode json`), `/agy-usage` writes the quota report or error to stderr, leaving stdout clean.
+- Malformed or non-object JSON on ACP stdout and unexpected stdin write errors now fail pending requests with a diagnostic instead of hanging or causing uncaught errors.
+- MCP bridge calls use unique `pi_mcp_<uuid>` IDs so `/export` matches results correctly across reloads. The bridge now reports the package version from `package.json` in `serverInfo.version`.
+- Internal `agy` actions remain visible when a path or title contains `mcp_pi_`.
+- Finished internal actions are saved if a turn fails or if you cancel it while waiting for a bridged Pi tool. When switching models, cards with the same assistant timestamp are combined so actions from before and during the pause are both included.
+- Aborted turns report `Request was aborted` even if `agy` exits during cancellation.
+- Cards with more than 50 actions use saved totals for completion status and failure counts, including actions beyond the display limit. The live widget shows a spinner instead of a checkmark when only a plan is visible.
+
 ## 0.3.0 — 2026-12-08
 
 - Reference API-equivalent pricing and model limits: `agy/*` models inherit `cost`, `contextWindow`, and `maxTokens` from Pi's model registry (including user overrides) and built-in `google` / `anthropic` / `openai` reference models, updating footer, `/session`, and compaction cost totals via `calculateCost()`. On multi-round turns with tiered input pricing, tiers are selected from single-round context occupancy (`usage_update.used`) rather than the cumulative prompt sum.

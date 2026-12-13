@@ -43,14 +43,14 @@ Pick any `agy/*` model with `/model`, or run `/agy-usage` anytime to see your re
 
 Pi is the source of truth for the conversation, so you can switch models freely in either direction. A companion session in `agy` stays synced so consecutive turns (and returning to `agy`) keep its in-session state and cache:
 
-- **Consecutive `agy` turns:** only your new message (and attached images) is sent; `agy` keeps its own session memory without re-sending history.
+- **Consecutive `agy` turns:** `agy` remembers the conversation, so Pi sends only your new message and attached images, not the history. If Pi's `codemode` or MCP server tool listings change, Pi sends those updates too.
 - **`agy` → another model:** the other model gets the full Pi transcript plus a compact summary of the internal actions `agy` ran (files touched, commands, exit codes), so it can pick up right where `agy` left off without cluttering the chat.
 - **Another model → `agy`:** only the new turns since the last `agy` message are forwarded as a delta.
 - **`/resume`, `/tree`, `/fork`, `/compact`:** resuming reconnects to the matching `agy` session when possible. If the branch diverges, rolls back, forks, compacts, recovers from an interrupted turn, or changes working directory, `pi-gravity` automatically starts a fresh `agy` session seeded with your active Pi branch or compaction summary.
 
 ### 2. Which Tools Run Where
 
-- **Coding & terminal tools (in `agy`):** `agy` runs its own file, search, web, and shell tools internally (without permission prompts, matching Pi). Progress streams in a live widget above Pi's editor, and finished actions collapse into chronological cards (`Ctrl+O` to expand outputs and durations).
+- **Coding & terminal tools (in `agy`):** `agy` runs its own file, search, web, and shell tools without interactive permission prompts. These tools bypass Pi's `tool_call` hooks. Progress streams in a live widget above Pi's editor, and finished actions collapse into chronological cards (`Ctrl+O` to expand outputs and durations).
 - **Pi extension tools (in Pi):** active non-core Pi tools (`codemode`, `pi-link`, MCP servers, etc. — everything except `read`, `write`, `edit`, and `bash`) are exposed to `agy` over a loopback-only local MCP bridge (`127.0.0.1` with a per-process random token). When `agy` calls one, the `agy` turn pauses, Pi runs the tool natively with your real session, hooks, and UI, and the result is fed back into the same `agy` turn.
 
 ### 3. Context Meter, Costs & Compaction
@@ -64,7 +64,7 @@ Pi is the source of truth for the conversation, so you can switch models freely 
 ## Current Trade-offs
 
 - **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run inside `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
-- **Pi's system prompt and skills are not injected:** `agy` uses its own system prompt and skills. CLI-based Pi skills can still be invoked by `agy`'s shell once referenced or placed in `~/.gemini/config/skills/`.
+- **Pi's system prompt and skills are not injected:** `agy` uses its own system prompt and skills. The only parts of Pi's prompt forwarded automatically are the active `codemode` and MCP server tool listings, sent when a session starts or reconnects and whenever the listings change. CLI-based Pi skills can still be invoked by `agy`'s shell once referenced or placed in `~/.gemini/config/skills/`.
 - **One active `agy` turn per Pi process:** concurrent `agy` streams in the same Pi process are not supported.
 - **24-hour model catalog cache:** `agy` does not report context windows or pricing, so `pi-gravity` pairs discovered models with Pi's model catalog (falling back to defaults for unknown models) and caches the list for 24 hours in `~/.pi/agent/models-store.json`. Remove the `"agy"` entry from that file to force an immediate refresh.
 
