@@ -5,42 +5,16 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { PI_NM, piEntries } from "./pi-runtime.mjs";
 
 const require = createRequire(import.meta.url);
 const EXT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function resolvePiNodeModules() {
-	if (process.env.PI_NODE_MODULES) return process.env.PI_NODE_MODULES;
-	const agentDir = path.join(os.homedir(), ".pi", "agent", "install");
-	const current = path.join(agentDir, "current", "node_modules");
-	if (fs.existsSync(path.join(current, "@earendil-works", "pi-ai"))) return current;
-	const releasesDir = path.join(agentDir, "releases");
-	if (fs.existsSync(releasesDir)) {
-		const releases = fs
-			.readdirSync(releasesDir, { withFileTypes: true })
-			.filter((d) => d.isDirectory())
-			.map((d) => d.name)
-			.sort()
-			.reverse();
-		for (const rel of releases) {
-			const nm = path.join(releasesDir, rel, "node_modules");
-			if (fs.existsSync(path.join(nm, "@earendil-works", "pi-ai"))) return nm;
-		}
-	}
-	throw new Error("Could not locate Pi node_modules; set PI_NODE_MODULES=/path/to/node_modules");
-}
-
-const PI_NM = resolvePiNodeModules();
 const { createJiti } = require(path.join(PI_NM, "jiti"));
 const jiti = createJiti(import.meta.url, {
 	interopDefault: true,
 	moduleCache: false,
-	alias: {
-		"@earendil-works/pi-ai": path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "index.js"),
-		"@earendil-works/pi-ai/providers/all": path.join(PI_NM, "@earendil-works", "pi-ai", "dist", "providers", "all.js"),
-		"@earendil-works/pi-tui": path.join(PI_NM, "@earendil-works", "pi-tui", "dist", "index.js"),
-		"@earendil-works/pi-coding-agent": path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "index.js"),
-	},
+	alias: Object.fromEntries(piEntries.map(([name, entry]) => [name, `${entry}.js`])),
 });
 
 const indexMod = await jiti.import(path.join(EXT_DIR, "index.ts"));
