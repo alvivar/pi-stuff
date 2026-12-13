@@ -239,7 +239,8 @@ async function callMcpTool(name, args) {
 		headers: { "Content-Type": "application/json", Authorization: mcpAuth },
 		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
 	});
-	await initRes.json();
+	const init = await initRes.json();
+	fs.appendFileSync(countFile, "serverVersion:" + init.result.serverInfo.version + "\\n");
 	const callRes = await fetch(mcpServerUrl, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Authorization: mcpAuth },
@@ -286,6 +287,8 @@ rl.on("line", async (line) => {
 			mcpAuth = h?.value;
 		}
 		if (mode === "hang") return;
+		if (mode === "malformed_json") return process.stdout.write("not JSON: private data\\n");
+		if (mode === "null_response") return send(null);
 		if (mode === "empty_catalog") {
 			send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-empty", configOptions: [] } });
 			return;
@@ -703,6 +706,7 @@ try {
 	const composer = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "provider-composer.js").replace(/\\/g, "/"));
 	const compactionMod = await import("file:///" + path.join(PI_NM, "@earendil-works", "pi-coding-agent", "dist", "core", "compaction", "compaction.js").replace(/\\/g, "/"));
 	const emptyModelConfig = { getProvider: () => undefined };
+	const pkgVersion = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "package.json"), "utf8")).version;
 
 	// =========================================================================
 	// TEST 2: Catalog refresh, generation replacement, malformed rejection, API isolation
@@ -817,7 +821,6 @@ try {
 		const afterHangRes = await models1.refresh({ allowNetwork: true, force: true, providers: ["agy"] });
 		assert.equal(afterHangRes.errors.size, 0);
 		assert.ok(models1.getModel("agy", "gemini-5-test"));
-		const pkgVersion = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "package.json"), "utf8")).version;
 		assert.ok(readLogLines().includes(`clientVersion:${pkgVersion}`), "ACP clientInfo.version must match package.json");
 
 		// Aborted refresh must never pollute subsequent offline fallback
@@ -948,6 +951,7 @@ try {
 			if (ev.type === "done") msg1 = ev.message;
 		}
 		assert.equal(msg1.stopReason, "toolUse");
+		assert.ok(readLogLines().includes(`serverVersion:${pkgVersion}`), "MCP serverInfo.version must match package.json");
 		const card1Entries = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
 		assert.equal(card1Entries.length, 1);
 		assert.deepEqual(card1Entries[0].data.tools.map((t) => t.id), ["read1", "lazy-other"]);
@@ -1646,6 +1650,26 @@ try {
 		});
 		assert.equal(errNotices[errNotices.length - 1].type, "error");
 		assert.ok(errNotices[errNotices.length - 1].msg.includes("not authenticated"));
+		const writeOut = process.stdout.write;
+		const writeErr = process.stderr.write;
+		let stdout = "";
+		let stderr = "";
+		try {
+			process.stdout.write = (chunk) => { stdout += chunk; return true; };
+			process.stderr.write = (chunk) => { stderr += chunk; return true; };
+			process.env.FAKE_USAGE_MODE = "ok";
+			await cmd.handler("", { cwd: tmpDir, hasUI: false });
+			assert.match(stderr, /^Antigravity Usage\n.*Gemini Models.*Claude and GPT models.*\n$/s);
+
+			stderr = "";
+			process.env.FAKE_USAGE_MODE = "fail";
+			await cmd.handler("", { cwd: tmpDir, hasUI: false });
+			assert.equal(stderr, "Failed to check Antigravity usage: not authenticated\n");
+			assert.equal(stdout, "");
+		} finally {
+			process.stdout.write = writeOut;
+			process.stderr.write = writeErr;
+		}
 		console.log("TEST_7_AGY_USAGE_COMMAND_OK");
 	}
 
@@ -2030,6 +2054,30 @@ try {
 		assert.match(compacted.prompt[0].text, /<pi_conversation_history>.*Earlier turns/s);
 		assert.deepEqual(compacted.prompt.slice(1), incoming);
 		console.log("TEST_11_CONTEXT_SYNC_OK");
+	}
+
+	// TEST 12: A broken ACP transport must reject pending work without waiting for child exit.
+	{
+		const { AcpClient } = await jiti.import(path.join(EXT_DIR, "acp-client.ts"));
+		for (const [mode, diagnostic] of [
+			["malformed_json", /^Error: agy acp stdout: invalid JSON$/],
+			["null_response", /agy acp stdout: expected a JSON object/],
+			["write_error", /agy acp stdin write failed/],
+		]) {
+			process.env.FAKE_AGY_MODE = mode;
+			const client = new AcpClient(process.execPath, [fakeAgyScript], tmpDir);
+			const signal = AbortSignal.timeout(3000);
+			try {
+				await client.start(signal);
+				// Let Node's actual pipe emit ERR_STREAM_WRITE_AFTER_END on the next request.
+				if (mode === "write_error") client.proc.stdin.end();
+				await assert.rejects(client.request("session/new", {}, signal), diagnostic);
+				assert.equal(client.isAlive, false);
+			} finally {
+				client.kill();
+			}
+		}
+		console.log("TEST_12_ACP_TRANSPORT_OK");
 	}
 } finally {
 	process.chdir(prevCwd);

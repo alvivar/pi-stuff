@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import * as http from "node:http";
 import type { JsonObject, Tool } from "@earendil-works/pi-ai";
+import { PACKAGE_VERSION } from "./acp-client.ts";
 
 export const MCP_SERVER_NAME = "pi";
 
@@ -77,10 +78,8 @@ export class McpBridge {
 	close(): void {
 		this.listening = undefined;
 		if (!this.server) return;
-		try {
-			this.server.closeAllConnections();
-			this.server.close();
-		} catch {}
+		this.server.closeAllConnections();
+		this.server.close();
 		this.server = undefined;
 		this.port = 0;
 	}
@@ -185,7 +184,7 @@ export class McpBridge {
 				return {
 					protocolVersion: "2024-11-05",
 					capabilities: { tools: {} },
-					serverInfo: { name: "pi-gravity-mcp", version: "0.1.0" },
+					serverInfo: { name: "pi-gravity-mcp", version: PACKAGE_VERSION },
 				};
 			case "ping":
 				return {};

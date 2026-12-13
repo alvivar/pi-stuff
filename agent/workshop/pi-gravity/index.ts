@@ -484,8 +484,8 @@ function runAgyUsage(cwd: string): Promise<string> {
 				}
 				try {
 					resolve(formatAgyUsage(JSON.parse(text.slice(start, end + 1))));
-				} catch (parseErr: any) {
-					reject(parseErr instanceof Error ? parseErr : new Error(String(parseErr)));
+				} catch (parseErr) {
+					reject(parseErr);
 				}
 			},
 		);
@@ -632,13 +632,16 @@ export default function (pi: ExtensionAPI) {
 		description: "Show Antigravity quota usage (5-hour and weekly limits)",
 		handler: async (_args, ctx) => {
 			if (ctx.hasUI) ctx.ui.notify("Checking Antigravity usage...", "info");
+			let message: string;
+			let level: "info" | "error" = "info";
 			try {
-				const report = await runAgyUsage(ctx.cwd);
-				if (ctx.hasUI) ctx.ui.notify(report, "info");
-			} catch (err: any) {
-				const message = err instanceof Error ? err.message : String(err);
-				if (ctx.hasUI) ctx.ui.notify(`Failed to check Antigravity usage: ${message}`, "error");
+				message = await runAgyUsage(ctx.cwd);
+			} catch (err) {
+				message = `Failed to check Antigravity usage: ${(err as Error).message}`;
+				level = "error";
 			}
+			if (ctx.hasUI) ctx.ui.notify(message, level);
+			else process.stderr.write(`${message}\n`);
 		},
 	});
 

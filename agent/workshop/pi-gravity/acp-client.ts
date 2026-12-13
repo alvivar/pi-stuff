@@ -11,7 +11,7 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; method: 
 export type NotificationHandler = (method: string, params: any) => void;
 export type RequestHandler = (method: string, params: any) => Promise<any>;
 
-const CLIENT_VERSION: string = (() => {
+export const PACKAGE_VERSION: string = (() => {
 	const parsed = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 	if (typeof parsed?.version !== "string" || !parsed.version.trim()) {
 		throw new Error("pi-gravity package.json is missing a valid version");
@@ -84,8 +84,9 @@ export class AcpClient {
 		proc.stderr!.on("data", (chunk: string) => {
 			this.stderrTail = (this.stderrTail + chunk).slice(-4000);
 		});
-		// Swallow EPIPE if agy exits while we are writing a request or cancel notification.
-		proc.stdin!.on("error", () => {});
+		proc.stdin!.on("error", (err) => {
+			this.kill(new Error(`agy acp stdin write failed: ${err.message}`));
+		});
 
 		proc.on("error", (err) => {
 			this.closed = true;
@@ -103,7 +104,7 @@ export class AcpClient {
 			protocolVersion: 1,
 			// agy executes its own local tools rather than delegating FS/terminal calls to the client.
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			clientInfo: { name: "pi-gravity", version: CLIENT_VERSION },
+			clientInfo: { name: "pi-gravity", version: PACKAGE_VERSION },
 		}, signal);
 	}
 
@@ -123,16 +124,12 @@ export class AcpClient {
 		this.write({ jsonrpc: "2.0", method, params });
 	}
 
-	kill(): void {
+	kill(reason = new Error("agy acp client closed")): void {
 		if (!this.proc || this.closed) return;
 		this.closed = true;
-		this.failAll(new Error("agy acp client closed"));
-		try {
-			this.proc.stdin?.end();
-		} catch {}
-		try {
-			this.proc.kill();
-		} catch {}
+		this.failAll(reason);
+		this.proc.stdin?.end();
+		this.proc.kill();
 	}
 
 	private failAll(err: Error): void {
@@ -145,6 +142,7 @@ export class AcpClient {
 	}
 
 	private onData(chunk: string): void {
+		if (this.closed) return;
 		this.buffer += chunk;
 		let idx: number;
 		while ((idx = this.buffer.indexOf("\n")) >= 0) {
@@ -155,7 +153,10 @@ export class AcpClient {
 			try {
 				msg = JSON.parse(line);
 			} catch {
-				continue;
+				return this.kill(new Error("agy acp stdout: invalid JSON"));
+			}
+			if (msg === null || typeof msg !== "object" || Array.isArray(msg)) {
+				return this.kill(new Error("agy acp stdout: expected a JSON object"));
 			}
 			this.dispatch(msg);
 		}
@@ -169,7 +170,6 @@ export class AcpClient {
 			if (msg.error) {
 				const err = new Error(`${p.method}: ${msg.error.message ?? "error"} (${msg.error.code})`);
 				(err as any).code = msg.error.code;
-				(err as any).data = msg.error.data;
 				p.reject(err);
 			} else p.resolve(msg.result);
 			return;
