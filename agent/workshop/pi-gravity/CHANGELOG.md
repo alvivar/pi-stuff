@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.3.1 — 2026-12-13
 
 - `agy` receives Pi's `codemode` and `mcp_servers` listings when a session opens or reconnects and whenever the listings change, including a notice when they are cleared. The rest of Pi's system prompt is still not sent to `agy`, and `/compact` and `/tree` summaries omit the listings.
 - Editing earlier messages now reliably invalidates the cached `agy` session. The sync watermark uses SHA-256 over the full message content, including image data, tool arguments, and all text and images in tool results. Thinking blocks remain excluded. Existing conversations start a fresh `agy` session once after upgrading because older sync watermarks no longer match.
