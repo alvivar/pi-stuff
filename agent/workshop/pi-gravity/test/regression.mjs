@@ -1908,6 +1908,73 @@ try {
 		}
 	}
 	console.log("TEST_9_ABORT_SETUP_OK");
+
+	// TEST 10: Pi discovery sections follow the live ACP session, not the bridge's tool set.
+	{
+		process.env.FAKE_AGY_MODE = "stale_32002";
+		const logStart = readLogLines().length;
+		const mock = createMockPi();
+		indexMod.default(mock.pi);
+		const { config } = mock.getProvider();
+		await mock.handlers.get("session_start")({}, {
+			cwd: tmpDir, hasUI: false,
+			sessionManager: { getSessionId: () => "pi-discovery", getBranch: () => [], getEntries: () => [] },
+		});
+		const listings = { codemode: "<codemode>docs (connecting)</codemode>", mcp_servers: "<mcp_servers>mail</mcp_servers>" };
+		const messages = [{
+			role: "system", timestamp: 1, content: "private preamble",
+			sections: { ...listings, rules: "private rules" },
+			toolsAdded: [{ name: "codemode", description: "Run scripts", parameters: { type: "object" } }],
+		}];
+		async function ask(text, sections, model = config.models[0]) {
+			if (sections) messages.push({ role: "system", timestamp: messages.length + 1, content: "", sections });
+			messages.push({ role: "user", timestamp: messages.length + 1, content: text });
+			let payload;
+			const reply = await config.streamSimple(model, { messages }, {
+				onPayload: (value) => { payload = value; },
+			}).result();
+			assert.equal(reply.stopReason, "stop", reply.errorMessage);
+			messages.push(reply);
+			assert.equal(payload.prompt.at(-1).text, text);
+			return payload.prompt.slice(0, -1).map((block) => block.text);
+		}
+		try {
+			const initial = await ask("one");
+			assert.equal(initial.length, 1);
+			assert.ok(initial[0].includes(`${listings.codemode}\n\n${listings.mcp_servers}`));
+			assert.doesNotMatch(initial[0], /private/);
+			assert.deepEqual(await ask("two", { codemode: `  ${listings.codemode}\n` }), []);
+			const updated = await ask("three", { codemode: "<codemode>docs</codemode>", mcp_servers: null });
+			assert.equal(updated.length, 1);
+			assert.match(updated[0], /<codemode>docs<\/codemode>/);
+			assert.doesNotMatch(updated[0], /mail|connecting/);
+			const removed = await ask("four", { codemode: "  " });
+			assert.equal(removed.length, 1);
+			assert.match(removed[0], /no longer active/);
+			assert.deepEqual(await ask("five"), []);
+			assert.deepEqual(await ask("six", listings), initial);
+			assert.equal(readLogLines().slice(logStart).filter((line) => line === "session/new:stale_32002").length, 1);
+
+			// Changing models triggers -32002 during setup. The replacement needs both metadata and history.
+			const recovered = await ask("seven", undefined, config.models[1]);
+			assert.equal(recovered[0], initial[0]);
+			assert.match(recovered[1], /<pi_conversation_history>/);
+			assert.equal(messages.at(-1).content[0].text, "Reply from sess-2");
+			assert.doesNotMatch(JSON.stringify(mock.events), /<codemode>|<mcp_servers>/);
+
+			let summary;
+			const result = await config.streamSimple(config.models[0], { messages: [
+				{ role: "system", timestamp: 1, content: "You are a context summarization assistant.", sections: listings },
+				{ role: "user", timestamp: 2, content: "Summarize" },
+			] }, { onPayload: (payload) => { summary = payload.prompt; } }).result();
+			assert.equal(result.stopReason, "stop", result.errorMessage);
+			assert.match(summary[0].text, /^You are a context summarization assistant\./);
+			assert.doesNotMatch(JSON.stringify(summary), /<codemode>|<mcp_servers>|pi_tool_discovery/);
+		} finally {
+			await mock.handlers.get("session_shutdown")();
+		}
+		console.log("TEST_10_DISCOVERY_SECTIONS_OK");
+	}
 } finally {
 	process.chdir(prevCwd);
 	try {

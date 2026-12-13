@@ -11,8 +11,8 @@ import {
 	type AssistantMessageEventStream,
 	calculateCost,
 	createAssistantMessageEventStream,
-	getCurrentSystemPrompt,
-	getCurrentTools,
+	getCurrentSystemMessage,
+	getSystemMessageText,
 	type JsonObject,
 	type Message,
 	type Model,
@@ -82,6 +82,7 @@ interface SessionConfig {
 	thought?: string;
 	thoughtOptions: AcpThoughtLevel[];
 	mcpKey: string;
+	deliveredToolListings?: string;
 }
 
 interface PendingMcpCall {
@@ -1124,7 +1125,10 @@ export default function (pi: ExtensionAPI) {
 		context: TranscriptContext,
 		options?: SimpleStreamOptions,
 	): AssistantMessageEventStream {
-		const systemPrompt = getCurrentSystemPrompt(context.messages);
+		const system = getCurrentSystemMessage(context.messages);
+		// Keep discovery metadata separate even when a summary request carries these sections.
+		const { codemode, mcp_servers, ...sections } = system?.sections ?? {};
+		const systemPrompt = system ? getSystemMessageText({ ...system, sections }) : undefined;
 		// Compaction and /tree branch summaries are one-off auxiliary calls, not chat turns.
 		const isSummaryCall = systemPrompt?.startsWith(PI_SUMMARY_PROMPT_PREFIX) ?? false;
 
@@ -1156,7 +1160,7 @@ export default function (pi: ExtensionAPI) {
 				let mcpKey = "";
 				let mcpServers: any[] = [];
 				if (!isSummaryCall) {
-					const bridged = selectBridgedTools(getCurrentTools(context.messages));
+					const bridged = selectBridgedTools(system?.toolsAdded ?? []);
 					mcpBridge.setTools(bridged);
 					mcpKey = toolSetKey(bridged);
 					if (bridged.length > 0) mcpServers = [await mcpBridge.getServerConfig()];
@@ -1187,17 +1191,23 @@ export default function (pi: ExtensionAPI) {
 					await applyModelAndThinking(c, sessionId, model.id, options?.reasoning, signal);
 				}
 
-				const promptBlocks = isSummaryCall
-					? [
-							{
-								type: "text" as const,
-								text: `${systemPrompt}\n\nDo NOT use any tools, read files, or run commands. Only output the requested summary text.`,
-							},
-							...plan.prompt,
-						]
-					: plan.prompt;
+				const config = sessionConfigs.get(sessionId)!;
+				const toolListings = [codemode?.trim(), mcp_servers?.trim()].filter(Boolean).join("\n\n");
+				if (isSummaryCall) {
+					plan.prompt.unshift({
+						type: "text",
+						text: `${systemPrompt}\n\nDo NOT use any tools, read files, or run commands. Only output the requested summary text.`,
+					});
+				} else if (toolListings !== (config.deliveredToolListings ?? "")) {
+					plan.prompt.unshift({
+						type: "text",
+						text: toolListings
+							? `<pi_tool_discovery>\nCurrent Pi tool listings (replace previous listings):\n${toolListings}\n</pi_tool_discovery>`
+							: "The previous Pi codemode and MCP server listings are no longer active.",
+					});
+				}
 
-				let payload: any = { sessionId, prompt: promptBlocks };
+				let payload: any = { sessionId, prompt: plan.prompt };
 				const onPayload = options?.onPayload;
 				if (onPayload) {
 					const replaced = await waitForSetup(signal, () => onPayload(payload, model));
@@ -1271,6 +1281,7 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 
+				if (!isSummaryCall) config.deliveredToolListings = toolListings;
 				const piSessionId = activeCtx?.sessionManager.getSessionId();
 				if (!isSummaryCall && piSessionId) {
 					syncState = buildNextSyncState(turn.contextMessages, finalOutput, sessionId, cwd, piSessionId);
