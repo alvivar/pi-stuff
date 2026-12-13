@@ -339,9 +339,9 @@ export function createLiveToolWidget(tui: TUI, theme: Theme, state: LiveToolTurn
 		invalidate() {
 			cachedBox = undefined;
 		},
-		render(width: number): string[] {
+		render(width: number) {
 			if (!cachedBox) cachedBox = buildBox();
-			return [...cachedBox.render(width)];
+			return cachedBox.render(width);
 		},
 		dispose() {
 			if (timer) {
