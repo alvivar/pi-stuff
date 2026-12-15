@@ -5,11 +5,9 @@ argument-hint: "[work]"
 
 Propose the minimal implementation for ${ARGUMENTS:-the work established in the current discussion}.
 
-- Start from the original goal and what already exists. Question the need for new architecture before refining it.
-- Aim for the simplest readable, idiomatic code that satisfies the requirements. Don't favor fewer lines over clarity.
-- Include abstractions, dependencies, checks, fallbacks, and tests only for a concrete need or risk in the current task. When requirements are ambiguous, state the assumption rather than covering every interpretation.
-- Rely on contracts already guaranteed by types, callers, or other layers. Never silently mask failures.
-- Justify every addition you propose.
+- Start from the original goal and what already exists, and question the need for new architecture before refining it. Aim for the simplest readable, idiomatic solution that meets the goal; don't favor fewer lines over clarity.
+- Justify every addition (including abstractions, dependencies, checks, fallbacks, or tests) with a concrete need or risk for the current goal.
+- Rely on contracts already guaranteed by types, callers, or other layers, and never silently mask failures. Under ambiguity, state your assumption rather than covering every interpretation.
 
 State what you actually checked.
 
