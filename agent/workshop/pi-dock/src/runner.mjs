@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, openSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
@@ -115,7 +115,7 @@ async function shutdown(event, details, code) {
   // Read before abort's await, during which a pending bindExtensions could still complete.
   const extensionsBound = bound;
   unsubscribe();
-  // Not expected to reject: in SDK 1.7.0, abort() signals the run, retry and compaction to stop,
+  // Not expected to reject: in SDK 1.10.0, abort() signals the run, retry and compaction to stop,
   // then awaits idle, which only resolves. Should it reject, shutdown still ends in its terminal
   // event, which would not mention the failed abort.
   await session?.abort().catch(() => {});
@@ -300,6 +300,7 @@ function forkSession(source, cwd) {
   // The SDK's header and file name for a new session in cwd; it writes nothing until a message.
   const fork = SessionManager.create(cwd, undefined, { parentSession: source });
   const copy = [fork.getHeader(), ...entries.filter((entry) => entry.type !== 'session')];
+  mkdirSync(fork.getSessionDir(), { recursive: true });
   const fd = openSync(fork.getSessionFile(), 'wx');
   unpublishedFork = fork.getSessionFile();
   try {
