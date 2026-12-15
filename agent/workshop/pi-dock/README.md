@@ -46,7 +46,7 @@ Each agent is one detached process hosting one Pi session, identified by a name 
 
 - Node.js **22.19 or later** (required by the Pi SDK).
 - Pi set up with credentials for at least one model. pi-dock runs agents with its own copy of the
-  Pi SDK (`@earendil-works/pi-coding-agent` 1.7.0) but uses your Pi agent directory
+  Pi SDK (`@earendil-works/pi-coding-agent` 1.10.0) but uses your Pi agent directory
   (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`) for credentials, settings, models and extensions.
   `pi-dock models` lists only the models whose credentials are configured.
 - The `pi` command is needed to set up credentials and to install pi-dock for Pi (below).
@@ -210,9 +210,9 @@ pi-dock spawn --name thinker --system-prompt ./thinker.md --no-tools
 
 - `--system-prompt <file>` replaces Pi's base prompt, as `pi --system-prompt` does, and wins
   over `.pi/SYSTEM.md` in the agent's directory. What Pi adds to the base prompt still
-  applies: `APPEND_SYSTEM.md`, `AGENTS.md` context and the working directory. Skills follow
-  Pi's usual rule: they are listed only when the agent's tools include `read` or `bash`. The
-  path is relative to where you run the command.
+  applies: `APPEND_SYSTEM.md`, `AGENTS.md` context, the current model and the working directory.
+  Skills follow Pi's usual rule: they are listed only when the agent's tools include `read` or
+  `bash`. The path is relative to where you run the command.
 - `spawn` and `set` refuse a file that cannot be read or is blank before they start or change
   anything. The runner reads the file again; if it has become unreadable or blank in between,
   startup fails with the reason in the log, and no manifest is written, so no agent exists.
@@ -540,7 +540,7 @@ new agent with the same name would otherwise append to the old one. On Unix, als
 
 ## Status and limitations
 
-- **Version 0.8.0.**
+- **Version 0.9.0.**
 - **Windows** is verified: the regression suite on every change, and the paid end-to-end smoke
   test against a real model. **Unix** (sockets, signals) is little tested: on Linux (WSL)
   only the regression's socket acquisition cases pass, and the suite does not yet run

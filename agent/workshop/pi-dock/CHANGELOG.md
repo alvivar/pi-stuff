@@ -12,6 +12,52 @@ their version is cut, so a new entry may not have one yet.
 
 ---
 
+## 0.9.0 — 2026-12-15
+
+### Breaking changes
+
+- **Agents run Pi SDK 1.10.0.** The dependency moves from exactly `1.7.0` to exactly `1.10.0`.
+  Agents and their extensions get the changes in Pi's changelog for 1.8.0, 1.9.0, 1.9.1 and
+  1.10.0, including its breaking ones. In 1.8.0, `getShellConfig()` returns
+  `commandTransport: "env"` for Git Bash on Windows. Extensions that launch it must put the
+  command in the variable named by `SHELL_COMMAND_ENV_VAR` instead of appending it to `args`.
+  Under Git Bash, Pi's bash tool no longer silently runs only part of a command longer than
+  about 8 KB or made of newline-separated words without spaces.
+
+  Since 1.8.0, `SessionManager.open(path)` without `sessionDir` puts new sessions created by
+  `/new`, `/fork` and `/clone` in the default directory for the session's cwd, not beside the
+  opened file. Pi creates the directory on first write. `pi-dock spawn --fork` creates the
+  target session directory before writing the copy and still only reads the source.
+
+  In 1.8.0, OpenRouter chat-completions image models in `models.json` must switch from
+  `openrouter-images` to `openrouter-chat-images`: `openrouter-images` now means `POST /images`.
+  In 1.10.0, `codemode`'s `reachesTools` returns `[]`. Extensions that register tools late
+  should declare their namespace with `pi.registerPendingNamespace()` instead.
+
+  The built-in catalog drops `radius/balanced` and `opencode/kimi-k2.7-code`. When `spawn`
+  uses the provider default, `radius` now uses `deepseek-v4.1-flash` and `opencode` uses
+  `kimi-k3.1-pro`. Existing agents wake with the stored model printed by `show`, not the new
+  default. If that ref is no longer available, change it while the agent is off with
+  `pi-dock set <name> --model <ref>`, then run `pi-dock start <name>`.
+
+  Pi adds `google-ai-ultra` and offers `gpt-6.3-astra` on `openai` and `openai-codex` without
+  `off` thinking. Pi discovers more unloaded llama.cpp models and uses the thinking
+  levels their chat templates report. The system prompt's new `model` section names the current
+  model even after an extension switches it.
+
+  Two calls to `prompt()` in the same tick now respect the second call's queueing choice.
+  Pi no longer keeps each skill's full text in memory per session. Codex WebSocket requests
+  no longer resend the whole history when the output token limit shrinks. Pi retries more
+  transient provider errors. On Windows, paths differing only in case no longer duplicate
+  `AGENTS.md` or split edits to a new file across queues. Pi loads a symlinked extension file
+  only once. When MCP is enabled, Pi cleans up stdio server wrappers on Windows and gives up
+  after about 2.5 seconds if a child keeps the server's output open during shutdown.
+
+  Pi updates `cross-spawn` to `7.1.2` and `minimatch` to `11.0.9` to fix security issues.
+  On Windows, an MCP `command` with embedded arguments such as `"npx -y foo"` now fails; put
+  the arguments in `args`. The low-severity advisory `GHSA-3924-r96c-gp9w` still applies to
+  `minimatch`. (`a4eab6c`)
+
 ## 0.8.0 — 2026-11-29
 
 ### Breaking changes
