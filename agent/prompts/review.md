@@ -5,12 +5,9 @@ argument-hint: "[work]"
 
 Review ${ARGUMENTS:-the work established in the current discussion}.
 
-- Verify it achieves the actual goal, and flag bugs, regressions, or gaps against requirements.
-- Prefer the simplest readable, idiomatic solution. Don't favor fewer lines over clarity.
-- Check that the scope stays focused.
-- Require a concrete need or risk in the current task for abstractions, dependencies, checks, fallbacks, and tests. When requirements are ambiguous, ask for the assumption to be stated rather than code for every interpretation.
-- Flag redundant checks of contracts already guaranteed by types, callers, or other layers. Flag failures that are silently masked.
-- Treat unjustified complexity as a defect, and justify every addition you request.
+- Judge it against the actual goal: verify correctness, and favor the simplest readable, idiomatic solution that fits what already exists—never fewer lines over clarity.
+- Treat unjustified complexity as a defect: every addition—including abstractions, dependencies, checks, fallbacks, or tests—must answer a concrete need or risk for the current goal, and so must anything you ask to add.
+- Flag silently masked failures and redundant checks of contracts already guaranteed by types, callers, or other layers. Under ambiguity, prefer an explicit assumption over handling every interpretation.
 
 State what you actually checked.
 

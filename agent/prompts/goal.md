@@ -5,11 +5,11 @@ argument-hint: "[goal]"
 
 Follow the `pi-link-goal-loop` skill. The goal is ${ARGUMENTS:-the work established in the current discussion}; ask if it is unclear.
 
-Between tasks, compact any agent over 200k of context, with instructions on what to preserve.
+Between tasks, compact any agent over 200k of context, with instructions on what to preserve. Before declaring the goal done, judge the integrated result as a whole—not only each task in isolation.
 
-Include these principles in every TASK and REVIEW:
+Apply these principles when planning tasks, and include them in every TASK and REVIEW:
 
-- Write the simplest readable, idiomatic code that satisfies the requirements. Don't favor fewer lines over clarity.
-- Add abstractions, dependencies, checks, fallbacks, and tests only for a concrete need or risk in the current task. When requirements are ambiguous, state your assumption instead of coding for every interpretation.
-- Don't re-check contracts already guaranteed by types, callers, or other layers. Never silently mask failures.
+- Build the simplest readable, idiomatic solution that achieves the actual goal and fits what already exists—never fewer lines over clarity.
+- Every addition—including abstractions, dependencies, checks, fallbacks, or tests—must answer a concrete need or risk in the current task; remove what becomes obsolete.
+- Never silently mask failures or re-check contracts already guaranteed by types, callers, or other layers. Under ambiguity, state an assumption instead of coding for every interpretation.
 - Reviewers: treat unjustified complexity as a defect, and justify every addition you request.
