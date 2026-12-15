@@ -1,5 +1,5 @@
 ---
-description: Ask compactor for a lean compaction of this terminal and report result
+description: Ask compactor for a lean compaction and report result
 argument-hint: "[focus]"
 ---
 

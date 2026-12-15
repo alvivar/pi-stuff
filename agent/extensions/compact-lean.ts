@@ -6,7 +6,7 @@ const LEAN_INSTRUCTIONS =
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("compact-lean", {
     description:
-      "Lean compaction keeping pointers and non-reconstructible context",
+      "Compact session context using pointers and non-reconstructible details",
     handler: async (args, ctx) => {
       const extra = args.trim();
       const customInstructions = extra
