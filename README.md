@@ -1,138 +1,43 @@
-# 🥧 .pi
+# .pi
 
-My personal [Pi](https://pi.dev) configuration: scrappy and opinionated. This repository tracks local extensions, skills, prompt templates, workshop projects, and curated notes.
+My personal [Pi](https://pi.dev) configuration: scrappy and opinionated.
 
-**Contents:** [Extensions](#-extensions) · [Workshop](#-workshop) · [Skills](#-skills) · [Prompt templates](#-prompt-templates) · [Archived skills](#-archived-skills) · [Documentation](#-documentation) · [Keybindings](#-keybindings)
+## Extensions
 
----
+- [compact-lean](agent/extensions/compact-lean.ts): compacts session context to file pointers and non-reconstructible details via `/compact-lean`.
+- [pi-rules](agent/extensions/pi-rules.ts): branch-local system prompt guidance via `/rules`.
+- [uppercase-pi](agent/extensions/uppercase-pi/): rewrites standalone "pi" to "PI" in outbound system instructions ([tests](agent/extensions/uppercase-pi/test.mjs)).
 
-## 🧩 Extensions
+## Workshop
 
-| Extension                                      | Purpose                                                          |
-| ---------------------------------------------- | ---------------------------------------------------------------- |
-| [pi-rules](agent/extensions/pi-rules.ts)       | Branch-local prompt guidance.                                    |
-| [uppercase-pi](agent/extensions/uppercase-pi/) | Rewrites standalone "pi" → "PI" in outbound system instructions. |
+- [pi-link](agent/workshop/pi-link/): local WebSocket network between Pi terminals ([README](agent/workshop/pi-link/README.md), [skill](agent/workshop/pi-link/skills/pi-link-tools/SKILL.md)).
+- [pi-dock](agent/workshop/pi-dock/): detached resident Pi agents with persistent sessions ([README](agent/workshop/pi-dock/README.md), [skill](agent/workshop/pi-dock/skills/pi-dock/SKILL.md)).
+- [pi-gravity](agent/workshop/pi-gravity/): native `agy/*` model provider bridging Google Antigravity (`agy acp`) into Pi ([README](agent/workshop/pi-gravity/README.md)).
 
-### [pi-rules](agent/extensions/pi-rules.ts)
+## Skills
 
-`/rules <text>` appends instructions to the system prompt for each run on the current branch.
+- [browser-use](agent/skills/browser-use/SKILL.md): direct browser control over CDP.
+- [clipboard-copy](agent/skills/clipboard-copy/SKILL.md): copies text with PowerShell on Windows or OSC 52 on Termux.
+- [gmail-tools](agent/skills/gmail-tools/SKILL.md): operates Gmail through bundled scripts over `browser-use`.
+- [pi-link-goal-loop](agent/skills/pi-link-goal-loop/SKILL.md): goal-driven implement, review, fix, commit loop over `pi-link`.
 
-| Command         | Effect                         |
-| --------------- | ------------------------------ |
-| `/rules <text>` | Set the guidance.              |
-| `/rules @file`  | Load the guidance from a file. |
-| `/rules`        | Show the current guidance.     |
-| `/rules clear`  | Remove the guidance.           |
+The `pi-link-tools` and `pi-dock` skills live in their workshop packages above.
 
-Guidance persists across session resume and tree navigation, and the active text is displayed near the editor.
+## Prompts
 
-### [uppercase-pi](agent/extensions/uppercase-pi/)
+Slash commands in [agent/prompts/](agent/prompts/):
 
-Cosmetic extension. Rewrites standalone "pi" → "PI" in known system-instruction fields of the outbound provider payload through `before_provider_request`.
+- **Work & review:** [/alone](agent/prompts/alone.md), [/pair](agent/prompts/pair.md), [/goal](agent/prompts/goal.md), [/minimal](agent/prompts/minimal.md), [/review](agent/prompts/review.md), [/commit](agent/prompts/commit.md)
+- **Fleet & link:** [/dock-up](agent/prompts/dock-up.md), [/dock-down](agent/prompts/dock-down.md), [/link-compact](agent/prompts/link-compact.md), [/link-compact-lean](agent/prompts/link-compact-lean.md), [/link-document](agent/prompts/link-document.md), [/become-documenter](agent/prompts/become-documenter.md)
+- **Thinking & writing:** [/decide](agent/prompts/decide.md), [/deepen](agent/prompts/deepen.md), [/explain](agent/prompts/explain.md), [/explain-html](agent/prompts/explain-html.md), [/research-prompt](agent/prompts/research-prompt.md)
 
-Run the [test suite](agent/extensions/uppercase-pi/test.mjs) from the repository root:
+## Docs
 
-```sh
-node agent/extensions/uppercase-pi/test.mjs
-```
+- [dead-key-bug.md](docs/dead-key-bug.md): VSCode terminal dead-key and bare-Fn fixes for `pi-tui`.
+- [fn-key-glyph-bug.md](docs/fn-key-glyph-bug.md): standalone bare-Fn Private Use Area glyph fix for `pi-tui`.
+- [pi-credential-loading.md](docs/pi-credential-loading.md): Pi credential resolution order and loading options.
 
----
+## Other
 
-## 🛠️ Workshop
-
-| Package                            | Purpose                                         |
-| ---------------------------------- | ----------------------------------------------- |
-| [pi-link](agent/workshop/pi-link/) | Local WebSocket network between Pi terminals.   |
-| [pi-dock](agent/workshop/pi-dock/) | Named Pi agents as detached resident processes. |
-
-### [pi-link](agent/workshop/pi-link/)
-
-Hub-spoke network on `127.0.0.1:9900` with auto-discovery, the `link_send`, `link_list`, and `link_compact` tools, and `/link` commands.
-
-Install the npm package for Pi:
-
-```sh
-pi install npm:pi-link
-```
-
-Connect using `pi --link`, `pi --link-name <name>`, or `/link-connect`.
-
-Install the optional shell launcher separately for `pi-link <name>`:
-
-```sh
-npm i -g pi-link
-```
-
-The Pi install enables the extension and bundled skill; the global install puts the launcher on `PATH`.
-
-📖 [README](agent/workshop/pi-link/README.md) · [CHANGELOG](agent/workshop/pi-link/CHANGELOG.md) · [pi-link-tools skill](agent/workshop/pi-link/skills/pi-link-tools/SKILL.md)
-
-### [pi-dock](agent/workshop/pi-dock/)
-
-An agent retains its session after `stop`; `start` or `send` wakes it again.
-
-The [CLI](agent/workshop/pi-dock/bin/pi-dock.mjs) provides:
-
-| Group      | Commands                        |
-| ---------- | ------------------------------- |
-| Lifecycle  | `spawn`, `start`, `stop`, `set` |
-| Work       | `send`, `wait`, `compact`       |
-| Inspection | `ls`, `show`, `logs`, `models`  |
-| Guidance   | `skill`                         |
-
-Read the [operating skill](agent/workshop/pi-dock/skills/pi-dock/SKILL.md) before using the CLI.
-
-📖 [README](agent/workshop/pi-dock/README.md) (installation, platform limits) · [tests](agent/workshop/pi-dock/test/) (regression and paid smoke)
-
----
-
-## 🎓 Skills
-
-| Skill                                                        | Purpose                                                                                                                                                                                    |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [browser-use](agent/skills/browser-use/SKILL.md)             | Direct CDP browser interaction.                                                                                                                                                            |
-| [clipboard-copy](agent/skills/clipboard-copy/SKILL.md)       | Copies text using PowerShell on Windows or OSC 52 on Termux.                                                                                                                               |
-| [gmail-tools](agent/skills/gmail-tools/SKILL.md)             | Operates Gmail through bundled scripts over browser-use.                                                                                                                                   |
-| [pi-link-goal-loop](agent/skills/pi-link-goal-loop/SKILL.md) | Goal-driven implement → independent review → fix → commit orchestration. Requires the [pi-link-tools skill](agent/workshop/pi-link/skills/pi-link-tools/SKILL.md) for transport mechanics. |
-
-The `pi-link-tools` and `pi-dock` skills are bundled with their workshop packages.
-
----
-
-## 💬 Prompt templates
-
-[agent/prompts/](agent/prompts/) contains Markdown templates exposed as slash commands.
-
-| Command                                              | Purpose                                                           |
-| ---------------------------------------------------- | ----------------------------------------------------------------- |
-| [/alone](agent/prompts/alone.md)                     | Solo work with user-managed Git.                                  |
-| [/pair](agent/prompts/pair.md)                       | Coordinate with another agent: one implements, the other reviews. |
-| [/goal](agent/prompts/goal.md)                       | Invoke the goal-loop skill.                                       |
-| [/review](agent/prompts/review.md)                   | Review work for unjustified complexity.                           |
-| [/research-prompt](agent/prompts/research-prompt.md) | Prepare a self-contained prompt for an internet research agent.   |
-
-The directory also includes decision, explanation, minimal-implementation, commit, and compaction prompts.
-
----
-
-## 🗄️ Archived skills
-
-| Skill                                                                                             | Purpose                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [pi-link-implement-review-commit](agent/skills_archived/pi-link-implement-review-commit/SKILL.md) | Older plan-driven orchestration, retained with its [brief and ledger templates](agent/skills_archived/pi-link-implement-review-commit/templates/). |
-
----
-
-## 📚 Documentation
-
-| Document                                                  | Purpose                                                                                      |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [dead-key-bug.md](docs/dead-key-bug.md)                   | VSCode terminal dead-key composition fix; also records the related bare-Fn glyph workaround. |
-| [fn-key-glyph-bug.md](docs/fn-key-glyph-bug.md)           | Focused workaround and verification for bare Fn / Private Use Area glyph input.              |
-| [pi-credential-loading.md](docs/pi-credential-loading.md) | Pi credential resolution order and secure credential-loading options.                        |
-
----
-
-## ⌨️ Keybindings
-
-[agent/keybindings.json](agent/keybindings.json) maps follow-up messages to `Alt+Enter`.
+- **Keybindings:** [agent/keybindings.json](agent/keybindings.json) maps follow-up messages to `Alt+Enter`.
+- **Archived:** [pi-link-implement-review-commit](agent/skills_archived/pi-link-implement-review-commit/SKILL.md), older plan-driven orchestration kept with its [templates](agent/skills_archived/pi-link-implement-review-commit/templates/).
