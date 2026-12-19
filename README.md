@@ -1,6 +1,6 @@
 # .pi
 
-My personal [Pi](https://pi.dev) configuration: scrappy and opinionated.
+My personal [Pi](https://pi.dev) configuration. Scrappy and opinionated.
 
 ## Extensions
 
