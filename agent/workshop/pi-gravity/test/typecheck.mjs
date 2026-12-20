@@ -1,10 +1,7 @@
 import path from "node:path";
-import { createRequire } from "node:module";
+import ts from "typescript";
 import { piEntries } from "./pi-runtime.mjs";
 
-const require = createRequire(import.meta.url);
-// Use TypeScript and @types from the sibling pi-sub workspace package.
-const ts = require("../../pi-sub/node_modules/typescript");
 const root = path.resolve(import.meta.dirname, "..");
 const options = {
 	target: ts.ScriptTarget.ES2022,
@@ -14,7 +11,7 @@ const options = {
 	noEmit: true,
 	skipLibCheck: true,
 	allowImportingTsExtensions: true,
-	typeRoots: [path.resolve(root, "../pi-sub/node_modules/@types")],
+	typeRoots: [path.join(root, "node_modules/@types")],
 	paths: Object.fromEntries(piEntries.map(([name, entry]) => [name, [`${entry}.d.ts`]])),
 };
 
