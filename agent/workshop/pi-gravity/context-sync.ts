@@ -2,7 +2,7 @@
  * Dual-context synchronization between Pi's stateless TranscriptContext and agy's stateful ACP session.
  *
  * Pi is the source of truth for conversation branches (/tree, /fork, /compact, model switches).
- * We store a watermark (sessionId, piSessionId, syncedCount, prefixHash) on each branch,
+ * Each branch stores a watermark identifying the session, synced messages, and optional system prompt append,
  * plus a write-ahead `pending` marker before mutating an existing ACP session:
  *  - Consecutive agy turns: branch watermark valid & prefix matches -> send only the incoming turn.
  *    index.ts prepends Pi's `codemode` and `mcp_servers` listings only on session open, reconnect, or change.
@@ -21,6 +21,7 @@ export interface AgySyncState {
 	cwd: string;
 	syncedCount: number;
 	prefixHash: string;
+	systemPromptAppendHash?: string;
 	piSessionId: string;
 }
 
@@ -306,6 +307,7 @@ export function buildNextSyncState(
 	sessionId: string,
 	cwd: string,
 	piSessionId: string,
+	systemPromptAppendHash?: string,
 ): AgySyncState {
 	const synced = [...nonSystemMessages(messages), assistantMessage];
 	return {
@@ -313,6 +315,7 @@ export function buildNextSyncState(
 		cwd,
 		syncedCount: synced.length,
 		prefixHash: hashMessages(synced),
+		...(systemPromptAppendHash ? { systemPromptAppendHash } : {}),
 		piSessionId,
 	};
 }

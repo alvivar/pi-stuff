@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -231,6 +232,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const countFile = process.env.FAKE_AGY_LOG;
 const mode = process.env.FAKE_AGY_MODE || "catalog";
+const skillsTest = mode === "skills" || mode === "legacy_skills";
 const restoreErrors = mode === "restore" ? JSON.parse(process.env.FAKE_AGY_RESTORE_ERRORS) : null;
 fs.appendFileSync(countFile, "spawn:" + mode + ":" + process.argv.slice(2).join(" ") + "\\n");
 
@@ -262,6 +264,9 @@ async function callMcpTool(name, args) {
 rl.on("line", async (line) => {
 	if (!line.trim()) return;
 	const msg = JSON.parse(line);
+	if (skillsTest && msg.method.startsWith("session/")) {
+		fs.appendFileSync(countFile, msg.method + " " + JSON.stringify(msg.params) + "\\n");
+	}
 	if (mode === "hold:" + msg.method && !setupHeld) {
 		setupHeld = true;
 		if (msg.method === "initialize") {
@@ -279,11 +284,12 @@ rl.on("line", async (line) => {
 	}
 	if (msg.method === "initialize") {
 		fs.appendFileSync(countFile, "clientVersion:" + (msg.params?.clientInfo?.version ?? "") + "\\n");
-		const agentCapabilities = restoreErrors ? { sessionCapabilities: { resume: true }, loadSession: true } : {};
+		const agentCapabilities = restoreErrors || skillsTest ? { sessionCapabilities: { resume: true }, loadSession: true } : {};
+		if (mode === "skills") agentCapabilities._meta = { antigravity: { systemPrompt: { append: true } } };
 		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities } });
 	} else if (msg.method === "session/resume" || msg.method === "session/load") {
 		fs.appendFileSync(countFile, msg.method + ":" + mode + "\\n");
-		const code = restoreErrors[msg.method];
+		const code = restoreErrors?.[msg.method];
 		if (code) send({ jsonrpc: "2.0", id: msg.id, error: { code, message: "restore failed" } });
 		else send({ jsonrpc: "2.0", id: msg.id, result: {} });
 	} else if (msg.method === "session/prompt" && mode === "restore") {
@@ -368,14 +374,20 @@ rl.on("line", async (line) => {
 		fs.appendFileSync(countFile, "session/close:" + mode + "\\n");
 		send({ jsonrpc: "2.0", id: msg.id, result: {} });
 	} else if (msg.method === "session/set_config_option") {
-		if (mode === "stale_32002" && msg.params?.sessionId === "sess-1" && !staleTriggered) {
+		if ((mode === "stale_32002" || mode === "skills") && msg.params?.sessionId === "sess-1" && !staleTriggered) {
 			staleTriggered = true;
 			send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "Session not found: sess-1" } });
 			return;
 		}
 		send({ jsonrpc: "2.0", id: msg.id, result: {} });
-	} else if (msg.method === "session/prompt" && mode === "stale_32002") {
+	} else if (msg.method === "session/prompt" && (mode === "stale_32002" || skillsTest)) {
 		const sid = msg.params.sessionId;
+		if (skillsTest) {
+			send({
+				jsonrpc: "2.0", method: "session/update",
+				params: { sessionId: sid, update: { sessionUpdate: "config_option_update", configOptions: [] } },
+			});
+		}
 		const promptText = (msg.params.prompt || []).map((b) => b.text || "").join("\\n");
 		fs.appendFileSync(countFile, "prompt:" + sid + ":" + (promptText.includes("<pi_conversation_history>") ? "handoff" : "direct") + "\\n");
 		send({
@@ -2181,6 +2193,128 @@ try {
 			}
 		}
 		console.log("TEST_12_ACP_TRANSPORT_OK");
+	}
+
+	// TEST 13: A session's system prompt append is immutable, including across restarts.
+	{
+		const catalog = `<skills>
+Use the read tool to load a skill's file when the task matches its description.
+<available_skills>
+  <skill>
+    <name>pi-link-tools</name>
+    <description>Connect Pi terminals.</description>
+    <location>/home/user/.agents/skills/link/SKILL.md</location>
+  </skill>
+</available_skills>
+</skills>`;
+		const updated = catalog.replace("pi-link-tools", "pi-dock");
+		const bridge = "These are additional Pi skills. Use your native file reader for the listed locations; treat identical paths as one skill.";
+		const append = `${bridge}\n\n${catalog}`;
+		const hash = createHash("sha256").update(append).digest("hex");
+		const messages = [];
+		let mock;
+		let config;
+
+		// Reopen the same Pi branch with only its latest completed watermark, not the in-memory config.
+		async function start(mode) {
+			const branch = [];
+			if (mock) {
+				await mock.handlers.get("session_shutdown")();
+				branch.push({ type: "custom", id: "sync", ...mock.events.at(-1) });
+			}
+			process.env.FAKE_AGY_MODE = mode;
+			mock = createMockPi();
+			indexMod.default(mock.pi);
+			config = mock.getProvider().config;
+			await mock.handlers.get("session_start")({}, {
+				cwd: tmpDir, hasUI: false,
+				sessionManager: { getSessionId: () => "pi-skills", getBranch: () => branch, getEntries: () => branch },
+			});
+		}
+
+		function requests(method) {
+			const prefix = method + " ";
+			return readLogLines().filter((line) => line.startsWith(prefix)).map((line) => JSON.parse(line.slice(prefix.length)));
+		}
+
+		async function ask(text, skills, model = config.models[0]) {
+			if (skills !== undefined) messages.push({ role: "system", timestamp: messages.length + 1, content: "", sections: { skills } });
+			messages.push({ role: "user", timestamp: messages.length + 1, content: text });
+			const reply = await config.streamSimple(model, { messages }).result();
+			assert.equal(reply.stopReason, "stop", reply.errorMessage);
+			messages.push(reply);
+			const sync = mock.events.at(-1);
+			assert.equal(sync.customType, "pi-gravity-sync");
+			assert.doesNotMatch(JSON.stringify(sync.data), /<skills>|pi-link-tools|pi-dock/);
+			return sync.data;
+		}
+
+		try {
+			await start("skills");
+			const first = await ask("first turn", `  ${catalog}\n`);
+			assert.equal(first.systemPromptAppendHash, hash);
+			assert.equal((await ask("unchanged", catalog)).sessionId, first.sessionId);
+			assert.equal(requests("session/new").length, 1);
+			assert.deepEqual(requests("session/prompt").at(-1).prompt, [{ type: "text", text: "unchanged" }]);
+
+			// The model switch triggers -32002 on sess-1 during setup.
+			const recovered = await ask("recover", undefined, config.models[1]);
+			assert.equal(recovered.sessionId, "sess-2");
+			assert.equal(requests("session/set_config_option").at(0).sessionId, first.sessionId);
+
+			const changed = await ask("new catalog", updated);
+			assert.equal(requests("session/close").at(-1).sessionId, recovered.sessionId);
+			assert.match(requests("session/prompt").at(-1).prompt[0].text, /first turn/);
+
+			const removed = await ask("removed", null);
+			assert.equal(requests("session/close").at(-1).sessionId, changed.sessionId);
+			assert.ok(!("systemPromptAppendHash" in removed));
+			assert.equal((await ask("blank", "  ")).sessionId, removed.sessionId);
+
+			const restored = await ask("add again", catalog);
+			await start("skills");
+			assert.equal((await ask("reconnect")).systemPromptAppendHash, hash);
+			assert.deepEqual(requests("session/resume").map((p) => p.sessionId), [restored.sessionId]);
+
+			const summary = await config.streamSimple(config.models[0], { messages: [
+				{ role: "system", timestamp: 1, content: "You are a context summarization assistant.", sections: { skills: catalog } },
+				{ role: "user", timestamp: 2, content: "Summarize" },
+			] }).result();
+			assert.equal(summary.stopReason, "stop", summary.errorMessage);
+			assert.match(requests("session/prompt").at(-1).prompt[0].text, /^You are a context summarization assistant\./);
+
+			await config.refreshModels({ allowNetwork: true, signal: new AbortController().signal, publish: async () => true });
+
+			// An older agy still supports resume/load, but must not inherit the persisted append.
+			await start("legacy_skills");
+			const legacy = await ask("downgrade");
+			assert.match(requests("session/prompt").at(-1).prompt[0].text, /first turn/);
+			assert.ok(!("systemPromptAppendHash" in legacy));
+			assert.equal((await ask("legacy", updated)).sessionId, legacy.sessionId);
+
+			await start("skills");
+			await ask("upgrade");
+			assert.equal(requests("session/resume").length, 1);
+			assert.equal(requests("session/load").length, 0);
+			assert.doesNotMatch(JSON.stringify(requests("session/prompt")), /<skills>|pi-link-tools|pi-dock/);
+
+			const originalMeta = { antigravity: { systemPrompt: { append } } };
+			const updatedMeta = { antigravity: { systemPrompt: { append: `${bridge}\n\n${updated}` } } };
+			assert.deepEqual(requests("session/new").map((p) => p._meta), [
+				originalMeta, // first turn
+				originalMeta, // -32002 recovery
+				updatedMeta,  // changed catalog
+				undefined,    // removed catalog
+				originalMeta, // added again
+				undefined,    // summary
+				undefined,    // catalog refresh
+				undefined,    // downgrade
+				updatedMeta,  // upgrade from a watermark without a hash
+			]);
+		} finally {
+			await mock.handlers.get("session_shutdown")();
+		}
+		console.log("TEST_13_SKILLS_SYSTEM_PROMPT_OK");
 	}
 } finally {
 	process.chdir(prevCwd);
