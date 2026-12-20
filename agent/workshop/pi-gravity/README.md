@@ -47,7 +47,7 @@ Pi is the source of truth for the conversation, so you can switch models freely 
 - **`agy` → another model:** the other model gets the full Pi transcript plus a compact summary of the internal actions `agy` ran (files touched, commands, exit codes), so it can pick up right where `agy` left off without cluttering the chat.
 - **Another model → `agy`:** only the new turns since the last `agy` message are forwarded as a delta.
 - **`/resume`, `/tree`, `/fork`, `/compact`:** resuming reconnects to the matching `agy` session when possible. If the branch diverges, rolls back, forks, compacts, recovers from an interrupted turn, or changes working directory, `pi-gravity` automatically starts a fresh `agy` session seeded with your active Pi branch or compaction summary.
-- **Pi skills:** if your version of `agy` supports adding skills to its prompt, Pi automatically shares a list of active skills with descriptions and `SKILL.md` paths at the start of each new `agy` session. If the shared list changes or is cleared, `pi-gravity` starts a fresh `agy` session with your current branch history.
+- **Pi skills:** if your version of `agy` supports adding skills to its prompt, Pi automatically shares a list of active skills with descriptions and `SKILL.md` paths at the start of each new `agy` session. If the shared list changes or is cleared, `pi-gravity` starts a fresh `agy` session with your current branch history. On older `agy` versions without this support, CLI-based skills can still be placed in `~/.gemini/config/skills/` or referenced directly.
 
 ### 2. Which Tools Run Where
 
