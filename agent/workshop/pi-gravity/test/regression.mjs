@@ -2043,8 +2043,8 @@ try {
 			sessionManager: { getSessionId: () => "pi-discovery", getBranch: () => [], getEntries: () => [] },
 		});
 		const listings = {
-			codemode: "- mcp__docs (connecting: its tools are not listed yet; a call to one by name waits for it)",
-			mcp_servers: "MCP servers whose tools are not declared to you.\n- mcp__mail (tool_search): Search mail",
+			codemode: "<codemode>\n- mcp__docs (connecting: its tools are not listed yet; a call to one by name waits for it)\n</codemode>",
+			mcp_servers: "<mcp_servers>\nMCP servers whose tools are not declared to you.\n- mcp__mail (tool_search): Search mail\n</mcp_servers>",
 		};
 		const messages = [{
 			role: "system", timestamp: 1, content: "private preamble",
@@ -2071,7 +2071,7 @@ try {
 			assert.deepEqual(await ask("two", { codemode: `  ${listings.codemode}\n` }), []);
 
 			// Aborting in onPayload must not mark the new listing as delivered to this session.
-			const docs = "- mcp__docs: Search documentation";
+			const docs = "<codemode>\n- mcp__docs: Search documentation\n</codemode>";
 			messages.push({ role: "system", timestamp: messages.length + 1, content: "", sections: { codemode: docs, mcp_servers: null } });
 			const ctrl = new AbortController();
 			const aborted = await config.streamSimple(config.models[0], {
