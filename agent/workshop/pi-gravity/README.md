@@ -47,6 +47,7 @@ Pi is the source of truth for the conversation, so you can switch models freely 
 - **`agy` → another model:** the other model gets the full Pi transcript plus a compact summary of the internal actions `agy` ran (files touched, commands, exit codes), so it can pick up right where `agy` left off without cluttering the chat.
 - **Another model → `agy`:** only the new turns since the last `agy` message are forwarded as a delta.
 - **`/resume`, `/tree`, `/fork`, `/compact`:** resuming reconnects to the matching `agy` session when possible. If the branch diverges, rolls back, forks, compacts, recovers from an interrupted turn, or changes working directory, `pi-gravity` automatically starts a fresh `agy` session seeded with your active Pi branch or compaction summary.
+- **Pi skills:** if your version of `agy` supports adding skills to its prompt, Pi automatically shares a list of active skills with descriptions and `SKILL.md` paths at the start of each new `agy` session. If the shared list changes or is cleared, `pi-gravity` starts a fresh `agy` session with your current branch history.
 
 ### 2. Which Tools Run Where
 
@@ -63,8 +64,8 @@ Pi is the source of truth for the conversation, so you can switch models freely 
 
 ## Current Trade-offs
 
-- **Internal `agy` tools bypass Pi's `tool_call` hooks:** file edits and shell commands run inside `agy` are not intercepted by Pi extensions (bridged Pi extension tools _do_ run through Pi's full tool lifecycle).
-- **Pi's system prompt and skills are not injected:** `agy` uses its own system prompt and skills. The only parts of Pi's prompt forwarded automatically are the active `codemode` and MCP server tool listings, sent when a session starts or reconnects and whenever the listings change. CLI-based Pi skills can still be invoked by `agy`'s shell once referenced or placed in `~/.gemini/config/skills/`.
+- **Internal `agy` tools bypass Pi's `tool_call` hooks:** `agy` uses its native file reader to load `SKILL.md` files as needed. Pi extensions cannot intercept those reads, file edits, or shell commands run inside `agy`. Bridged Pi extension tools _do_ run through Pi's full tool lifecycle.
+- **`agy` keeps its own system prompt and built-in skills:** Pi does not send its general system prompt. Besides the skill list, the only parts it shares are the active `codemode` and MCP server tool listings. Pi sends those when a session opens or reconnects and whenever the listings change.
 - **One active `agy` turn per Pi process:** concurrent `agy` streams in the same Pi process are not supported.
 - **24-hour model catalog cache:** `agy` does not report context windows or pricing, so `pi-gravity` pairs discovered models with Pi's model catalog (falling back to defaults for unknown models) and caches the list for 24 hours in `~/.pi/agent/models-store.json`. Remove the `"agy"` entry from that file to force an immediate refresh.
 

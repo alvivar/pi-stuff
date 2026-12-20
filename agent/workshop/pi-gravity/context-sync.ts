@@ -7,7 +7,8 @@
  *  - Consecutive agy turns: branch watermark valid & prefix matches -> send only the incoming turn.
  *    index.ts prepends Pi's `codemode` and `mcp_servers` listings only on session open, reconnect, or change.
  *  - Handoff from another model -> agy: branch watermark valid & prefix matches -> send delta + incoming turn.
- *  - Branch rollback (/tree), /fork, interrupted turn, compaction, or cwd change -> start a fresh agy session.
+ *  - Branch rollback (/tree), /fork, interrupted turn, compaction, or a change to the cwd or system prompt append
+ *    -> start a fresh agy session.
  */
 import { createHash } from "node:crypto";
 import type { AssistantMessage, ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
