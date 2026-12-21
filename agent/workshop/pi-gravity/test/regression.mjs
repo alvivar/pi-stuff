@@ -244,6 +244,7 @@ let mcpAuth = null;
 let sessionSeq = 0;
 let staleTriggered = false;
 let setupHeld = false;
+let pausedPromptId;
 
 async function callMcpTool(name, args) {
 	const initRes = await fetch(mcpServerUrl, {
@@ -545,6 +546,11 @@ rl.on("line", async (line) => {
 		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
 	} else if (msg.method === "session/prompt") {
 		const sid = msg.params.sessionId;
+		if (mode === "mcp_turn" && sid === "sess-1") {
+			pausedPromptId = msg.id;
+			await callMcpTool("link_send", { text: "abandoned" });
+			return;
+		}
 		send({
 			jsonrpc: "2.0",
 			method: "session/update",
@@ -613,6 +619,8 @@ rl.on("line", async (line) => {
 			});
 		}
 		if (mode === "mcp_turn") {
+			// Settle the abandoned prompt only after the replacement has mounted its widget.
+			send({ jsonrpc: "2.0", id: pausedPromptId, result: { stopReason: "cancelled", usage: { inputTokens: 1 } } });
 			// Even an eager-looking tool name on a different server is an internal agy action.
 			lazyMcpUpdate("other", "mcp_pi_ping", "in_progress");
 			lazyMcpUpdate("other", "mcp_pi_ping", "completed");
@@ -984,6 +992,10 @@ try {
 		};
 		const userMsg = { role: "user", content: "Run test", timestamp: Date.now() };
 
+		// Diverge instead of returning the first MCP result. Its late cancellation must not clear the new widget.
+		const paused = await cfg3.streamSimple(model, { messages: [sysMsg, userMsg] }).result();
+		assert.equal(paused.stopReason, "toolUse", paused.errorMessage);
+		const widgetStart = widgetEvents.length;
 		const stream1 = cfg3.streamSimple(model, { messages: [sysMsg, userMsg] });
 		let msg1 = null;
 		for await (const ev of stream1) {
@@ -991,6 +1003,7 @@ try {
 			if (ev.type === "done") msg1 = ev.message;
 		}
 		assert.equal(msg1.stopReason, "toolUse");
+		const beforePause = widgetEvents.slice(widgetStart).map((e) => e.mounted);
 		assert.ok(readLogLines().includes(`serverVersion:${pkgVersion}`), "MCP serverInfo.version must match package.json");
 		const card1Entries = mock3.events.filter((e) => e.customType === "pi-gravity-actions");
 		assert.equal(card1Entries.length, 1);
@@ -1030,6 +1043,8 @@ try {
 		assert.ok(mock3.events.some((e) => e.customType === "pi-gravity-sync"));
 
 		await mock3.handlers.get("session_shutdown")();
+		assert.ok(mock3.events.some((e) => e.kind === "appendUsage"), "The abandoned turn must settle");
+		assert.deepEqual(beforePause, [true, false], "Only the new turn's own MCP pause should clear its widget");
 		console.log("TEST_3_MCP_SPANNING_TOOL_OK");
 	}
 
@@ -2192,6 +2207,18 @@ try {
 				client.kill();
 			}
 		}
+
+		// A server request can finish after kill() has ended stdin.
+		const client = new AcpClient(process.execPath, [], tmpDir);
+		let writes = 0;
+		client.proc = { stdin: { end() {}, write() { writes++; } }, kill() {} };
+		const reply = Promise.withResolvers();
+		client.onRequest = () => reply.promise;
+		client.dispatch({ jsonrpc: "2.0", id: 1, method: "session/request_permission" });
+		client.kill();
+		reply.resolve({ outcome: { outcome: "cancelled" } });
+		await reply.promise;
+		assert.equal(writes, 0);
 		console.log("TEST_12_ACP_TRANSPORT_OK");
 	}
 

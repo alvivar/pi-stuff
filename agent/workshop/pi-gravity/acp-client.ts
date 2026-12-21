@@ -120,7 +120,6 @@ export class AcpClient {
 	}
 
 	notify(method: string, params: any): void {
-		if (!this.proc || this.closed) return;
 		this.write({ jsonrpc: "2.0", method, params });
 	}
 
@@ -138,6 +137,7 @@ export class AcpClient {
 	}
 
 	private write(msg: unknown): void {
+		if (this.closed) return;
 		this.proc?.stdin?.write(`${JSON.stringify(msg)}\n`);
 	}
 

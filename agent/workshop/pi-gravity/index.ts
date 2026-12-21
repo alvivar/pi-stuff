@@ -664,13 +664,11 @@ export default function (pi: ExtensionAPI) {
 		shutdown();
 	});
 
-	function updateSessionConfig(sessionId: string, configOptions?: any[], mcpKey?: string): SessionConfig {
+	function updateSessionConfig(sessionId: string, configOptions?: any[], mcpKey = ""): SessionConfig {
 		let cfg = sessionConfigs.get(sessionId);
 		if (!cfg) {
-			cfg = { thoughtOptions: [], mcpKey: mcpKey ?? "" };
+			cfg = { thoughtOptions: [], mcpKey };
 			sessionConfigs.set(sessionId, cfg);
-		} else if (mcpKey !== undefined) {
-			cfg.mcpKey = mcpKey;
 		}
 		if (Array.isArray(configOptions)) {
 			for (const opt of configOptions) {
@@ -951,7 +949,7 @@ export default function (pi: ExtensionAPI) {
 		appendHash: string | undefined,
 		signal?: AbortSignal,
 	): Promise<{ sessionId: string; resumed: boolean }> {
-		if (mode === "continue" && syncState?.sessionId && syncState.cwd === cwd) {
+		if (mode === "continue" && syncState) {
 			// agy persists the append; omitting it on resume does not clear an old skill catalog.
 			const sameAppend = syncState.systemPromptAppendHash === appendHash;
 			const existing = sessionConfigs.get(syncState.sessionId);
@@ -1012,7 +1010,7 @@ export default function (pi: ExtensionAPI) {
 		reasoning: ThinkingLevel | undefined,
 		signal?: AbortSignal,
 	): Promise<void> {
-		let cfg = sessionConfigs.get(sessionId) ?? updateSessionConfig(sessionId);
+		let cfg = sessionConfigs.get(sessionId)!;
 
 		if (cfg.model !== modelId) {
 			const res: any = await c.request("session/set_config_option", {
@@ -1331,8 +1329,10 @@ export default function (pi: ExtensionAPI) {
 			} finally {
 				turn?.detachAbort?.();
 				if (turn) rejectPendingMcpCalls(turn, "agy turn ended");
-				clearWidget();
-				if (activeTurn === turn) activeTurn = undefined;
+				if (turn && activeTurn === turn) {
+					clearWidget();
+					activeTurn = undefined;
+				}
 				if (isSummaryCall && sessionId && client?.isAlive) {
 					sessionConfigs.delete(sessionId);
 					// Best effort: session/close may be unsupported or the summary session already gone.
