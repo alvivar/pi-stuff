@@ -233,6 +233,7 @@ const readline = require("node:readline");
 const countFile = process.env.FAKE_AGY_LOG;
 const mode = process.env.FAKE_AGY_MODE || "catalog";
 const skillsTest = mode === "skills" || mode === "legacy_skills";
+const compactTest = mode.startsWith("compact_");
 const restoreErrors = mode === "restore" ? JSON.parse(process.env.FAKE_AGY_RESTORE_ERRORS) : null;
 fs.appendFileSync(countFile, "spawn:" + mode + ":" + process.argv.slice(2).join(" ") + "\\n");
 
@@ -397,10 +398,18 @@ rl.on("line", async (line) => {
 			params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reply from " + sid } } },
 		});
 		send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
-	} else if (msg.method === "session/prompt" && mode === "summary_32002") {
+	} else if (msg.method === "session/prompt" && (mode === "summary_32002" || compactTest)) {
 		const sid = msg.params.sessionId;
+		if (compactTest && sid === "sess-1") {
+			const reply = await callMcpTool("link_send", { text: "ping" });
+			fs.appendFileSync(countFile, mode + (reply.error ? ":rejected" : ":resolved") + "\\n");
+			if (reply.error) {
+				send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+				return;
+			}
+		}
 		const promptText = (msg.params.prompt || []).map((b) => b.text || "").join("\\n");
-		if (sid === "sess-2") {
+		if (sid === "sess-2" && (mode === "summary_32002" || mode === "compact_failed")) {
 			send({ jsonrpc: "2.0", id: msg.id, error: { code: -32002, message: "Session not found: sess-2" } });
 			return;
 		}
@@ -445,7 +454,7 @@ rl.on("line", async (line) => {
 		});
 	} else if (msg.method === "session/cancel") {
 		if (mode === "abort_exit") process.exit(1);
-		fs.appendFileSync(countFile, "session/cancel:" + mode + "\\n");
+		fs.appendFileSync(countFile, "session/cancel:" + mode + ":" + msg.params.sessionId + "\\n");
 	} else if (msg.method === "session/prompt" && mode === "cumulative_usage") {
 		const sid = msg.params.sessionId;
 		send({
@@ -2343,6 +2352,78 @@ Use the read tool to load a skill's file when the task matches its description.
 		}
 		console.log("TEST_13_SKILLS_SYSTEM_PROMPT_OK");
 	}
+
+	// TEST 14: Compaction can run between a bridged Pi tool call and its result.
+	for (const scenario of ["agy", "failed", "external", "veto"]) {
+		const mode = "compact_" + scenario;
+		process.env.FAKE_AGY_MODE = mode;
+		const mock = createMockPi();
+		indexMod.default(mock.pi);
+		const { config } = mock.getProvider();
+		const model = config.models[0];
+		await mock.handlers.get("session_start")({}, {
+			cwd: tmpDir, hasUI: false,
+			sessionManager: { getSessionId: () => "pi-compact", getBranch: () => [], getEntries: () => [] },
+		});
+		try {
+			const system = {
+				role: "system", timestamp: 1, content: "",
+				toolsAdded: [{ name: "link_send", description: "Send link", parameters: { type: "object" } }],
+			};
+			const user = { role: "user", timestamp: 2, content: "Original request" };
+			const paused = await config.streamSimple(model, { messages: [system, user] }).result();
+			assert.equal(paused.stopReason, "toolUse", paused.errorMessage);
+			const result = {
+				role: "toolResult", timestamp: 3, toolCallId: paused.content[0].id, toolName: "link_send",
+				content: [{ type: "text", text: "Delivered" }], isError: false,
+			};
+			await mock.handlers.get("session_before_compact")({
+				branchEntries: [], preparation: { messagesToSummarize: [user], turnPrefixMessages: [] },
+			});
+			if (scenario === "agy" || scenario === "failed") {
+				const summary = await config.streamSimple(model, { messages: [
+					{ role: "system", timestamp: 1, content: "You are a context summarization assistant." },
+					{ role: "user", timestamp: 2, content: "Summarize" },
+				] }).result();
+				if (scenario === "failed") {
+					assert.equal(summary.stopReason, "error");
+					assert.match(summary.errorMessage, /Session not found: sess-2/);
+				} else {
+					assert.equal(summary.stopReason, "stop", summary.errorMessage);
+					assert.equal(summary.content[0].text, "Chat on sess-2");
+				}
+			}
+
+			const compacted = scenario === "agy" || scenario === "external";
+			if (compacted) await mock.handlers.get("session_compact")({ fromExtension: scenario === "external" });
+			const checkpoint = {
+				role: "user", timestamp: 2,
+				content: "The conversation history before this point was compacted into the following summary:\n\n<summary>Checkpoint</summary>",
+			};
+			// Pi keeps the tool call and matching result in the recent tail even after compaction.
+			let payload;
+			const next = await config.streamSimple(model, { messages: [system, compacted ? checkpoint : user, paused, result] }, {
+				onPayload: (value) => { payload = value; },
+			}).result();
+			assert.equal(next.stopReason, "stop", next.errorMessage);
+			const cancel = "session/cancel:" + mode + ":sess-1";
+			if (scenario === "veto") {
+				assert.equal(next.content[0].text, "Chat on sess-1");
+				assert.ok(readLogLines().includes(mode + ":resolved"));
+				assert.ok(!readLogLines().includes(cancel));
+			} else {
+				await waitForLog(mode + ":rejected");
+				assert.ok(readLogLines().includes(cancel));
+				assert.equal(payload.sessionId, scenario === "external" ? "sess-2" : "sess-3");
+				assert.match(payload.prompt[0].text, /<pi_conversation_history>/);
+				assert.ok(payload.prompt[0].text.includes(compacted ? checkpoint.content : user.content));
+				assert.match(payload.prompt.at(-1).text, /Delivered/);
+			}
+		} finally {
+			await mock.handlers.get("session_shutdown")();
+		}
+	}
+	console.log("TEST_14_COMPACT_PAUSED_TURN_OK");
 } finally {
 	process.chdir(prevCwd);
 	try {
