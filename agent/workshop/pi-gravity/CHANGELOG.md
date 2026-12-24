@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## 0.3.3 — 2026-12-24
 
 - Fix double-counting of thinking tokens (`thoughtTokens`) in reported output token counts and estimated output cost; `agy`'s `outputTokens` already includes thinking tokens.
 
