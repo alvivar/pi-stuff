@@ -29,3 +29,15 @@ Today, `agy` registers tools exposed by `mcp-bridge.ts` (`codemode`, `link_list`
 *Outcome sought:* first-call latency and extra `read_file` turns are eliminated for bridged Pi tools without bloating context for extreme multi-extension setups.
 
 *Constraints:* keep `isBridgedMcpTool` covering both `call_mcp_tool` and `mcp_pi_*`; add a regression test asserting `tools/list` `_meta` and `mcp_pi_*` filtering.
+
+### BL-2 — Populate optional `Usage.reasoning` from ACP `thoughtTokens`
+
+**Status:** Open, low priority (observed on Pi `1.10.0` / `1.11.0`; no standard Pi UI consumer yet).
+
+`@earendil-works/pi-ai` defines an optional `Usage.reasoning?: number` field documented as a subset of `output` (`output` already includes it). Native Pi providers (`google-generative-ai`, `google-vertex`, `openai-*`, `anthropic-messages`) populate it, and Pi's `combineUsage()` preserves it when aggregating usage, though Pi `1.11.0` does not yet display it in the footer, `/session`, or HTML export, and `calculateCost()` does not read it.
+
+In `pi-gravity`, `splitAgyUsage` intentionally uses `u.outputTokens` directly without adding `u.thoughtTokens` (because `agy`'s ACP `outputTokens` already includes `thoughtTokens`). When `u.thoughtTokens` is reported as a number, `splitAgyUsage` could attach `reasoning: toNonNegInt(u.thoughtTokens)` to `usage` (leaving it omitted on `extraUsage`, where `output` is `0`) for parity with native Pi providers in session JSONL logs and any future Pi UI breakdown.
+
+*Outcome sought:* `agy/*` assistant messages and cancelled-turn usage entries expose the same `usage.reasoning` breakdown in session logs as Pi's built-in providers when `agy` reports `thoughtTokens`.
+
+*Constraints:* verify TypeScript compatibility with the minimum supported `@earendil-works/pi-coding-agent` peer dependency (currently `>=1.8.0`, or bump the floor if `Usage.reasoning` was introduced later); never add `reasoning` back into `output` or `totalTokens`; add a regression assertion in `TEST_5`.
