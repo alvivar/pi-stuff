@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+- Fix double-counting of thinking tokens (`thoughtTokens`) in reported output token counts and estimated output cost; `agy`'s `outputTokens` already includes thinking tokens.
+
+## 0.3.2 — 2026-12-21
+
 - If `agy` supports extending its system prompt, it receives Pi's active skill catalog (`<skills>`) when a new session starts. This lets `agy` discover Pi skills and read their `SKILL.md` files with its native reader, bypassing Pi's `tool_call` hooks. The only other Pi system prompt sections shared are the `codemode` and `mcp_servers` listings. `/compact` and `/tree` summaries omit the skill catalog.
 - The sync watermark stores a SHA-256 hash of the appended skills prompt, not its text. If `agy` supports this feature, existing conversations with active Pi skills start a fresh `agy` session once after upgrading to attach the catalog. Changing or clearing the shared catalog also starts a fresh `agy` session with your branch history.
+- Handle paused Pi tool calls during compaction and summary generation to prevent stale `agy` sessions.
 
 ## 0.3.1 — 2026-12-13
 
