@@ -11,6 +11,7 @@ agent/models-store.json
 agent/npm/
 agent/sessions/
 agent/settings.json
+agent/skills/browser-use/backups/**/*.whl
 agent/trust.json
 debug.log
 dock/
