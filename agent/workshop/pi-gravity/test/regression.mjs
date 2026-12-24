@@ -1130,7 +1130,7 @@ try {
 		);
 		const uMulti = splitMulti.usage;
 		assert.equal(uMulti.totalTokens, 154556);
-		assert.equal(uMulti.output, 53990);
+		assert.equal(uMulti.output, 40000);
 		assert.equal(uMulti.cacheWrite, 0);
 		assert.ok(uMulti.input + uMulti.cacheRead + uMulti.cacheWrite <= 154556);
 		assert.ok(splitMulti.extraUsage);
@@ -1145,6 +1145,10 @@ try {
 		const multiMsg = { role: "assistant", provider: "agy", model: "gemini-4-neon", stopReason: "stop", usage: uMulti, timestamp: 1000 };
 		assert.equal(isContextOverflow(multiMsg, 1_048_576), false);
 		assert.equal(isContextOverflow(multiMsg, 200_000), false);
+
+		const fallback = indexMod.splitAgyUsage({ inputTokens: 11655, outputTokens: 150, thoughtTokens: 146 }).usage;
+		assert.equal(fallback.output, 150);
+		assert.equal(fallback.totalTokens, 11805);
 
 		const splitSingle = indexMod.splitAgyUsage(
 			{ inputTokens: 2302, outputTokens: 903, cachedReadTokens: 155229, cachedWriteTokens: 0 },
@@ -1204,6 +1208,7 @@ try {
 		}
 		assert.ok(doneMsg);
 		assert.equal(doneMsg.usage.totalTokens, 154556);
+		assert.equal(doneMsg.usage.output, 40000);
 		assert.ok(doneMsg.usage.input + doneMsg.usage.cacheRead <= 154556);
 		assert.equal(isContextOverflow(doneMsg, model.contextWindow), false);
 		const usageRecords = mock5.events.filter((e) => e.kind === "appendUsage");
@@ -1216,7 +1221,7 @@ try {
 		assert.equal(usageRecords[0].record.usage.output, 0);
 		// Verify API-equivalent cost calculation on both message usage and extraUsage
 		const expectedTotalCost =
-			(169175 * model.cost.input + 53990 * model.cost.output + 3401021 * model.cost.cacheRead) / 1_000_000;
+			(169175 * model.cost.input + 40000 * model.cost.output + 3401021 * model.cost.cacheRead) / 1_000_000;
 		const actualTotalCost = doneMsg.usage.cost.total + usageRecords[0].record.usage.cost.total;
 		assert.ok(Math.abs(actualTotalCost - expectedTotalCost) < 1e-6, `Expected cost ~${expectedTotalCost}, got ${actualTotalCost}`);
 
@@ -1232,7 +1237,7 @@ try {
 			},
 		};
 		const tieredSplit = indexMod.splitAgyUsage(
-			{ inputTokens: 100_000, outputTokens: 1_000, cachedReadTokens: 900_000, cachedWriteTokens: 0 },
+			{ inputTokens: 100_000, outputTokens: 1_000, thoughtTokens: 800, cachedReadTokens: 900_000, cachedWriteTokens: 0 },
 			150_000,
 			tieredModel,
 		);

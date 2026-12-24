@@ -330,7 +330,8 @@ export function splitAgyUsage(
 ): { usage: AssistantMessage["usage"]; extraUsage?: AssistantMessage["usage"] } {
 	const u = rawUsage ?? {};
 	const rawInput = toNonNegInt(u.inputTokens);
-	const output = toNonNegInt(u.outputTokens) + toNonNegInt(u.thoughtTokens);
+	// agy's ACP outputTokens already includes thoughtTokens.
+	const output = toNonNegInt(u.outputTokens);
 	const rawCacheRead = toNonNegInt(u.cachedReadTokens);
 	const rawCacheWrite = toNonNegInt(u.cachedWriteTokens);
 	const used = toNonNegInt(contextUsed);
