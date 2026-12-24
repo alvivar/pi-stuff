@@ -1,0 +1,20 @@
+Browser Use | PI maintenance record | 2026-12-21
+================================================
+Installed browser-use 1.0.12 (from 1.0.9) with required browser-harness 0.1.16 (from 0.1.13).
+Command: uv tool upgrade 'browser-use==1.0.12' --no-sources --default-index https://pypi.org/simple
+uv pip check: all 61 packages compatible. Transitives resolved by uv, not fully locked. No vendor self-update, skill installer, vendor login or library patches.
+Backup: backups/pre-v1.0.12-20261221-110644/ (prior skill, maintenance history, hashes, config, CLI and harness telemetry sources, package inventory, uv receipt and reviewed wheels; not a complete environment image).
+PyPI wheel SHA-256, verified before upgrade; installed package contents matched the reviewed wheel files:
+browser-use     af66ab646bb28658841d8f047b358e3c99f347531ddc81a54fe30c6d61fd48ce
+browser-harness 60a7b4212bcb5ffaf5d269fb6a05688e53076046e1b023e1beb3873f90ede418
+
+Policy: no sending to Browser Use/PostHog, vendor login/cloud/live views/solver, profile sync, feedback or task reports. Full browser functions including CDP and sessions plus user-selected destinations and remote CDP remain available. Never run browser-use skill install or browser-use --update. Keep SDK vendor defaults out of local CLI work.
+Skill: reviewed pristine v1.0.12 vs 1.0.9; adapted the existing local skill rather than replacing it. Addressed report_run, MCP equivalents and report_issue in piped code. Replaced former single-current-tab-per-daemon guidance with stable BH_OWNER per concurrent agent, marks and owner-wide release. Documented BU_NAME aliases, browser selection, remote debugging on relaunch, timeout and file upload helpers. No mandatory screenshot policy, vendor solver, or restrictive token mode. Full CDP and foreground options preserved. Owners share browser profile and sessions.
+
+Telemetry: 0.1.16 harness CLI uses sizes instead of raw script and output, masks some secret patterns and categorizes CDP hosts. Browser Use now uses harness set_sink. New standalone report.py has its own PostHog sender; the telemetry-off gate was checked, without submitting reports. Explicit browser-use CLI feedback including piped report_issue can still set consent=True; never use. Do not rely on masking. Application settings and skill policy, not packet-level blocking.
+Pre-install hashes and telemetry status passed. Synthetic post-install tests: harness capture and CLI events (standalone and with sink), sink callback, auth events and automatic agent/MCP feedback did not invoke guarded senders or ID creation. No telemetry job/thread. Checked report gate before and after sink registration. No cloud auth, product device ID or telemetry folder. Check actual config/ID files too: CLI status masks install_id when disabled.
+Export ANONYMIZED_TELEMETRY=false BH_TELEMETRY=false BROWSER_HARNESS_TELEMETRY=false BROWSER_USE_CLOUD_SYNC=false PYTHONIOENCODING=utf-8. Maintenance also used BROWSER_USE_NO_UPDATE_CHECK=1. The legacy cloud sync switch is not enforcement in 1.x.
+
+Chrome smoke test: two concurrent CLI processes using distinct BH_OWNER values, same local default daemon, unrestricted CDP. Both used separate data-URL tabs, saw the other's tab as taken with blank URL/title, and received tab-taken on cross-switch. Both passed mark/clear, focus emulation with cleanup, screenshot, click, JS, Unicode input and accessibility tests. First run detected a leftover test tab after release_tabs(): harness spares the last non-internal page even when a Chrome internal tab remains. Reclaimed and closed only the identified test page. Repeated with targeted cleanup and verified the exact tab ID set restored. Skill updated accordingly. No profile isolation implied. Upload helper and relaunch behavior reviewed, not exercised.
+
+Verify: sha256sum -c integrity.sha256 in this directory. Covers reviewed SKILL.md and six pristine upstream skills. Stop and investigate any mismatch, enabled telemetry or non-null install_id; do not blindly replace the manifest.
