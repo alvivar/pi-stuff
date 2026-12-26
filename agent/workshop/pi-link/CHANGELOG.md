@@ -16,6 +16,10 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 - **`link_list` highlights your terminal, active work, compaction holds and failed or interrupted runs in the TUI.** Context usage takes the warning color above 70% and the error color above 90%, based on the displayed percentage. The model still receives plain text.
 
+### Fixed
+
+- **A terminal promoted to hub no longer skips a status update after losing its connection.** If its status changed while disconnected, peers could miss the next change back to the status it last sent to the old hub.
+
 ---
 
 ## 0.7.2 — 2026-12-07

@@ -399,7 +399,7 @@ for (const [reason, settled, expected] of [
   ["stop", {}, "idle"],
   ["error", {}, "error"],
   ["aborted", {}, "aborted"], // Pi 0.85.0: no settled flag
-  ["error", { aborted: true }, "aborted"], // Esc during retry backoff
+  ["error", { aborted: true }, "aborted"], // An explicit abort takes precedence over the prior error.
 ]) {
   const hub = await boot();
   await settleRun(hub, reason, settled);

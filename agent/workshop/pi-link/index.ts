@@ -1299,6 +1299,7 @@ export default function (pi: ExtensionAPI) {
         terminalStatuses.clear();
         terminalCwds.clear();
         terminalContexts.clear();
+        lastPushedStatus = null;
         updateStatus();
 
         if (!manuallyDisconnected) {
@@ -1679,7 +1680,7 @@ export default function (pi: ExtensionAPI) {
     if (!settledCtx.isIdle()) return;
     const before = statusIdentity(deriveStatus());
     agentRunning = false;
-    // Pi 1.1.0+ also reports Esc during retry backoff; 0.85.0 has only the message.
+    // Pi 1.1.0+ reports an explicit session.abort() even if the last message was an error.
     if ((event as { aborted?: boolean }).aborted === true || lastStopReason === "aborted") {
       restingKind = "aborted";
     } else {

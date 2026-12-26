@@ -1300,7 +1300,14 @@ async function bootClientNamed(name, terminals, extra = {}) {
     cwds: { p: "C:/old-p", q: "C:/old-q" },
     contexts: { p: { tokens: 1, contextWindow: 10 }, q: { tokens: 2, contextWindow: 20 } },
   });
-  peerClose(t.sockets()[0]);
+  // The old hub saw thinking, but the run settles while there is no hub.
+  await t.emit("agent_start");
+  const socket = t.sockets()[0];
+  check("13: the client published thinking to the old hub",
+    socket.sent.at(-1).status?.kind === "thinking", JSON.stringify(socket.sent));
+  peerClose(socket);
+  await t.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+  await t.emit("agent_settled");
   await until(() => t.sockets().length === 2, "the reconnect dial", RECONNECT_CEILING_MS);
   failDial(t.sockets()[1]);
   await until(() => t.servers().length === 1, "the hub attempt");
@@ -1314,6 +1321,11 @@ async function bootClientNamed(name, terminals, extra = {}) {
   const p = register(server, "p");
   await tick();
   const pWelcome = p.sent.find((f) => f.type === "welcome");
+  check("13: p sees the promoted hub as idle in its welcome", pWelcome.statuses.c.kind === "idle", JSON.stringify(pWelcome));
+  await t.emit("agent_start");
+  check("13: the old hub's last status does not suppress thinking on the new link",
+    p.sent.some((f) => f.type === "status_update" && f.name === "c" && f.status.kind === "thinking"),
+    JSON.stringify(p.sent));
   const carriesOld = (record) => ["p", "q"].some((name) => name in (record ?? {}));
   check("13: the promoted hub welcomes p with no snapshot from the lost network",
     !carriesOld(pWelcome.statuses) && !carriesOld(pWelcome.cwds) &&
