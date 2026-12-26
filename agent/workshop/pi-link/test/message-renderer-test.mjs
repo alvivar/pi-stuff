@@ -14,8 +14,8 @@
 // pi-tui is installed, a final block repeats the load-bearing claims against the
 // genuine `Text` and reports whether it ran.
 //
-// The extension is booted with the link flag off, so no socket is dialled and no
-// port is bound. The live mesh is untouched.
+// Only the /link command checks connect, through an in-memory WebSocket stub.
+// No socket is dialled or port bound.
 //
 // Usage: node test/message-renderer-test.mjs
 // Requires Node 22.18+ or 24+ (module.registerHooks and TypeScript type stripping).
@@ -116,7 +116,12 @@ const STUBS = {
     Object: () => ({}), String: () => ({}), Optional: (s) => s,
   };`,
   ws: `
-    export class WebSocket {}
+    import { EventEmitter } from "node:events";
+    export class WebSocket extends EventEmitter {
+      constructor() { super(); WebSocket.client = this; }
+      send() {}
+      close() {}
+    }
     export class WebSocketServer {}
   `,
 };
@@ -154,7 +159,7 @@ let renderer;
 const tools = new Map();
 const api = {
   registerFlag() {},
-  getFlag: () => false, // never connects: no socket is dialled, no port is bound
+  getFlag: () => false,
   on() {},
   // Capture the production tool definitions so the outgoing renderers under test are the
   // real registered ones, not a copy that could drift from the shipped code.
@@ -933,7 +938,7 @@ for (const { tool, key, title } of OUTGOING) {
     !ansi.includes(`${RESET})`), JSON.stringify(ansi));
 }
 
-// ── 11. link_list: semantic colors on the saved result ──────────────────────
+// ── 11. link_list and /link: saved results and live notifications ───────────
 
 {
   // Mark both ends of each span, so spaces, punctuation and bold are observable.
@@ -1005,6 +1010,70 @@ for (const { tool, key, title } of OUTGOING) {
   check("11: an unreported peer value is not an inherited property",
     saved[1] === "  dim[• ]text[constructor]" && saved.length === 2, saved.join("|"));
   check("11: missing terminals keeps the plain-text fallback", renderList({}).join("\n") === "Not connected");
+
+  // Exercise the command through a real welcome so it sees the live roster.
+  const { WebSocket } = await import("ws");
+  const events = new Map();
+  const commands = new Map();
+  createExtension({
+    ...api,
+    on: (event, handler) => events.set(event, handler),
+    registerCommand: (name, command) => commands.set(name, command.handler),
+  });
+  const notes = [];
+  const ctx = {
+    mode: "tui", hasUI: true, cwd: join(homedir(), "work"),
+    getContextUsage: () => ({ tokens: 706, contextWindow: 1000 }),
+    sessionManager: { getEntries: () => [] },
+    ui: {
+      theme: listTheme, addAutocompleteProvider() {}, setStatus() {},
+      notify: (text, level) => notes.push({ text, level }),
+    },
+  };
+  await events.get("session_start")({}, ctx);
+  await commands.get("link")("", ctx);
+  const offline = notes.pop();
+  check("11: /link warns when disconnected",
+    offline.level === "warning" && offline.text === "Not connected to the link", JSON.stringify(offline));
+
+  const connecting = commands.get("link-connect")("", ctx);
+  WebSocket.client.emit("open");
+  await connecting;
+  WebSocket.client.emit("message", JSON.stringify({
+    type: "welcome", name: "me", terminals: ["me", "peer"],
+    statuses: { peer: { kind: "thinking", since: Date.now() - 120_000 } },
+    contexts: { peer: { tokens: 906, contextWindow: 1000 } },
+  }));
+
+  const { content } = await tools.get("link_list").execute("probe", {});
+  check("11: the model still gets plain text with an absolute cwd",
+    content[0].text.replace(/\(\d+[smh]\)/, "(age)") === [
+      "Connected terminals:",
+      "  • me (you)  idle (age)  · 706/1K (71%)",
+      "    cwd: " + ctx.cwd,
+      "  • peer  thinking (2m)  · 906/1K (91%)",
+    ].join("\n"), content[0].text);
+
+  await commands.get("link")("", ctx);
+  const tui = notes.pop();
+  check("11: /link clears the outer dim and uses link_list colors in the TUI",
+    tui.level === "info" && tui.text.replace(/\(\d+[smh]\)/, "(age)") === [
+      "\x1b[22mtoolTitle[bold[link ]]muted[(client) · 2 terminals]",
+      "  dim[• ]accent[me]muted[ (you)]  dim[idle (age)]dim[  · ]warning[706/1K (71%)]",
+      "    dim[cwd: ~/work]",
+      "  dim[• ]text[peer]  success[thinking] dim[(2m)]dim[  · ]error[906/1K (91%)]",
+    ].join("\n"), JSON.stringify(tui));
+
+  await commands.get("link")("", { ...ctx, mode: "rpc" });
+  const rpc = notes.pop();
+  check("11: /link sends the same layout as plain text in RPC despite hasUI and a theme",
+    rpc.level === "info" && rpc.text.replace(/\(\d+[smh]\)/, "(age)") === [
+      "link (client) · 2 terminals",
+      "  • me (you)  idle (age)  · 706/1K (71%)",
+      "    cwd: ~/work",
+      "  • peer  thinking (2m)  · 906/1K (91%)",
+    ].join("\n"), JSON.stringify(rpc));
+  await events.get("session_shutdown")();
 }
 
 console.log(`\n\nPassed: ${pass}`);

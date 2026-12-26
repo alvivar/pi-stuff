@@ -104,10 +104,10 @@ The first one to start becomes the hub; the second joins it. **In Terminal 1**, 
 
 ```
 > /link
-⚡ Link: builder (hub) · 2 online
-  builder (you): idle (5s) · 45K/272K (17%)
+link (hub) · 2 terminals
+  • builder (you)  idle (5s)  · 45K/272K (17%)
     cwd: ~/my-project
-  researcher: idle (12s) · 80K/272K (29%)
+  • researcher  idle (12s)  · 80K/272K (29%)
     cwd: ~/my-project
 ```
 
@@ -266,7 +266,7 @@ For the tool-result fields and implementation behind these behaviors, see [Remot
 
 | Command             | Purpose                                                                                                                  |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `/link`             | Show link status (name, role, online count, agent status, context usage, and cwd per terminal)                           |
+| `/link`             | Show your role and the terminals in your group, with status, context usage and cwd as in `link_list`.                     |
 | `/link-name [name]` | Rename and save as this session's preferred link name. With no argument, adopts the Pi session name. Restored on resume. A name with `@` also sets your group; while connected, Tab after `@` completes groups. |
 | `/link-connect`     | Connect to Pi Link (works anytime, with or without `--link`)                                                             |
 | `/link-disconnect`  | Disconnect from Pi Link and suppress auto-reconnect (overrides `--link`)                                                 |
@@ -275,12 +275,12 @@ For the tool-result fields and implementation behind these behaviors, see [Remot
 
 ```
 > /link
-⚡ Link: builder (hub) · 3 online
-  builder (you): idle (12s) · 45K/272K (17%)
+link (hub) · 3 terminals
+  • builder (you)  idle (12s)  · 45K/272K (17%)
     cwd: ~/my-project
-  worker-1: thinking (3s) · ?/272K
+  • worker-1  thinking (3s)  · ?/272K
     cwd: ~/my-project
-  worker-2: tool:bash (5s) · 180K/272K (66%)
+  • worker-2  tool:bash (5s)  · 180K/272K (66%)
     cwd: ~/other-project
 
 > /link-name orchestrator
@@ -762,9 +762,9 @@ Neither the gate nor the requester's wait has a deadline. Aborting the call befo
 
 ### Rendering
 
-In the TUI, `link_list` reserves `accent` for your terminal name. The role, count and `(you)` marker are `muted`. Status labels use `success` for `thinking` and `tool:<name>`, `warning` for `compacting` and `aborted`, and `error` for `error`. `idle` and all durations are `dim`.
+In the TUI, `/link` and `link_list` show the same list and reserve `accent` for your terminal name. The role, count and `(you)` marker are `muted`. Status labels use `success` for `thinking` and `tool:<name>`, `warning` for `compacting` and `aborted`, and `error` for `error`. `idle` and all durations are `dim`.
 
-`link_list` applies the context thresholds from Pi's footer to the rounded whole percentage it displays: `warning` above 70%, `error` above 90%, otherwise `dim`. Unknown usage is also `dim`. Colors do not change the plain text the model receives.
+Both apply the context thresholds from Pi's footer to the displayed whole percentage after rounding: `warning` above 70%, `error` above 90%, otherwise `dim`. Unknown usage is also `dim`. Outside the TUI, `/link` sends the same layout as plain text. The model always receives plain text from `link_list`, with absolute paths.
 
 Delivered link batches render with a styled `⚡` prefix using the theme's accent color, followed by the batch's own `[Link: N message(s) received]` header; a message restored from an older session that carries a sender keeps it as `⚡ [<sender>]`. In batches, sender attribution lives in the `From "name":` blocks inside the message body, not in the prefix, and a `link_compact` outcome line has no sender. The link status text in Pi's footer uses `theme.fg("dim", ...)` to match Pi's standard footer styling.
 

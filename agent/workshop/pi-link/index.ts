@@ -16,6 +16,8 @@ import {
   keyText,
   type ExtensionAPI,
   type ExtensionContext,
+  type Theme,
+  type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Text, type Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -483,10 +485,6 @@ export default function (pi: ExtensionAPI) {
     if (c.tokens === null) return { text: `?/${window}`, percent: null };
     const percent = Math.round((c.tokens / c.contextWindow) * 100);
     return { text: `${formatTokens(c.tokens)}/${window} (${percent}%)`, percent };
-  }
-
-  function formatContext(c: ContextSnapshot | null | undefined): string {
-    return c ? contextDisplay(c).text : "";
   }
 
   function getStatusFor(name: string): LinkStatus | null {
@@ -1923,6 +1921,80 @@ export default function (pi: ExtensionAPI) {
       renderIconResult(result, theme, context),
   });
 
+  type TerminalList = {
+    terminals: string[];
+    statuses?: Record<string, string>;
+    cwds?: Record<string, string>;
+    contexts?: Record<string, ContextSnapshot>;
+    self?: string;
+    role?: string;
+  };
+
+  function captureTerminalList() {
+    // Keyed by terminal name, so no prototype (see the welcome snapshots).
+    const statuses: Record<string, string> = Object.create(null);
+    const cwds: Record<string, string> = Object.create(null);
+    const contexts: Record<string, ContextSnapshot> = Object.create(null);
+    const terminals = visibleTerminals();
+    for (const name of terminals) {
+      const status = getStatusFor(name);
+      if (status) statuses[name] = formatStatus(status);
+      const cwd = getCwdFor(name);
+      if (cwd) cwds[name] = cwd;
+      const context = getContextFor(name);
+      if (context) contexts[name] = context;
+    }
+    return { terminals, statuses, cwds, contexts, self: terminalName, role };
+  }
+
+  // The model gets absolute paths. Both user views shorten them, even without color.
+  function renderTerminalList(details: TerminalList, target: "model" | "plain" | Theme) {
+    const theme = typeof target === "string" ? undefined : target;
+    const fg = (color: ThemeColor, text: string) => theme ? theme.fg(color, text) : text;
+
+    // JSON reloads the maps with Object.prototype; names like "constructor" are valid.
+    function entry<T>(map: Record<string, T> | undefined, name: string) {
+      return map && Object.hasOwn(map, name) ? map[name] : undefined;
+    }
+
+    // Saved results carry the formatted status, not a structured LinkStatus.
+    function renderStatus(status: string) {
+      if (!theme) return status;
+      const duration = status.match(/ (\([^()]+\))$/);
+      const label = duration ? status.slice(0, duration.index) : status;
+      if (label === "idle") return fg("dim", status);
+      const color = label === "error" ? "error"
+        : label === "compacting" || label === "aborted" ? "warning"
+        : "success";
+      return fg(color, label) + (duration ? " " + fg("dim", duration[1]) : "");
+    }
+
+    const rows = details.terminals.map((name) => {
+      let line = "  " + fg("dim", "• ");
+      line += name === details.self
+        ? fg("accent", name) + fg("muted", " (you)")
+        : fg("text", name);
+
+      const status = entry(details.statuses, name);
+      if (status) line += "  " + renderStatus(status);
+      const context = entry(details.contexts, name);
+      if (context) {
+        const { text, percent } = contextDisplay(context);
+        const color = percent === null || percent <= 70 ? "dim" : percent <= 90 ? "warning" : "error";
+        line += fg("dim", "  · ") + fg(color, text);
+      }
+      const cwd = entry(details.cwds, name);
+      if (cwd) line += "\n    " + fg("dim", "cwd: " + (target === "model" ? cwd : shortenPath(cwd)));
+      return line;
+    });
+    if (target === "model") return "Connected terminals:\n" + rows.join("\n");
+
+    const count = rows.length;
+    const title = theme ? theme.fg("toolTitle", theme.bold("link ")) : "link ";
+    const header = title + fg("muted", `(${details.role}) · ${count} terminal${count !== 1 ? "s" : ""}`);
+    return [header, ...rows].join("\n");
+  }
+
   pi.registerTool({
     ...TOP_LEVEL_TOOL,
     name: "link_list",
@@ -1934,92 +2006,17 @@ export default function (pi: ExtensionAPI) {
     async execute() {
       if (role === "disconnected") return notConnectedResult();
 
-      // Keyed by terminal name, so no prototype (see the welcome snapshots).
-      const statuses: Record<string, string> = Object.create(null);
-      const cwds: Record<string, string> = Object.create(null);
-      const contexts: Record<string, ContextSnapshot> = Object.create(null);
-      const visible = visibleTerminals();
-      const list = visible
-        .map((name) => {
-          const status = getStatusFor(name);
-          const statusStr = status ? formatStatus(status) : "";
-          if (statusStr) statuses[name] = statusStr;
-          const cwd = getCwdFor(name);
-          if (cwd) cwds[name] = cwd;
-          const context = getContextFor(name);
-          if (context) contexts[name] = context;
-          const ctxStr = formatContext(context);
-          const marker = name === terminalName ? " (you)" : "";
-          let line = `  \u2022 ${name}${marker}${statusStr ? "  " + statusStr : ""}`;
-          if (ctxStr) line += `  \u00b7 ${ctxStr}`;
-          if (cwd) line += `\n    cwd: ${cwd}`;
-          return line;
-        })
-        .join("\n");
-
-      return textResult(`Connected terminals:\n${list}`, {
-        terminals: visible,
-        statuses,
-        cwds,
-        contexts,
-        self: terminalName,
-        role,
-      });
+      const details = captureTerminalList();
+      return textResult(renderTerminalList(details, "model"), details);
     },
 
     renderResult(result, _options, theme) {
-      const details = result.details as
-        | {
-            terminals?: string[];
-            statuses?: Record<string, string>;
-            cwds?: Record<string, string>;
-            contexts?: Record<string, ContextSnapshot>;
-            self?: string;
-            role?: string;
-          }
-        | undefined;
+      const details = result.details as TerminalList | undefined;
       if (!details?.terminals) {
         const txt = result.content[0];
         return new Text(txt?.type === "text" ? txt.text : "", 0, 0);
       }
-
-      // JSON reloads the maps with Object.prototype; names like "constructor" are valid.
-      function entry<T>(map: Record<string, T> | undefined, name: string) {
-        return map && Object.hasOwn(map, name) ? map[name] : undefined;
-      }
-
-      // Saved results carry the formatted status, not a structured LinkStatus.
-      function renderStatus(status: string) {
-        const duration = status.match(/ (\([^()]+\))$/);
-        const label = duration ? status.slice(0, duration.index) : status;
-        if (label === "idle") return theme.fg("dim", status);
-        const color = label === "error" ? "error"
-          : label === "compacting" || label === "aborted" ? "warning"
-          : "success";
-        return theme.fg(color, label) + (duration ? " " + theme.fg("dim", duration[1]) : "");
-      }
-
-      const count = details.terminals.length;
-      let text = theme.fg("toolTitle", theme.bold("link "));
-      text += theme.fg("muted", `(${details.role}) · ${count} terminal${count !== 1 ? "s" : ""}`);
-      for (const name of details.terminals) {
-        text += "\n  " + theme.fg("dim", "• ");
-        text += name === details.self
-          ? theme.fg("accent", name) + theme.fg("muted", " (you)")
-          : theme.fg("text", name);
-
-        const status = entry(details.statuses, name);
-        if (status) text += "  " + renderStatus(status);
-        const context = entry(details.contexts, name);
-        if (context) {
-          const { text: ctxStr, percent } = contextDisplay(context);
-          const color = percent === null || percent <= 70 ? "dim" : percent <= 90 ? "warning" : "error";
-          text += theme.fg("dim", "  · ") + theme.fg(color, ctxStr);
-        }
-        const cwd = entry(details.cwds, name);
-        if (cwd) text += "\n    " + theme.fg("dim", `cwd: ${shortenPath(cwd)}`);
-      }
-      return new Text(text, 0, 0);
+      return new Text(renderTerminalList(details, theme), 0, 0);
     },
   });
 
@@ -2032,22 +2029,12 @@ export default function (pi: ExtensionAPI) {
         _ctx.ui.notify("Not connected to the link", "warning");
         return;
       }
-      const visible = visibleTerminals();
-      const lines = visible.map((name) => {
-        const status = getStatusFor(name);
-        const statusStr = status ? formatStatus(status) : "";
-        const cwd = getCwdFor(name);
-        const ctxStr = formatContext(getContextFor(name));
-        const marker = name === terminalName ? " (you)" : "";
-        let line = `${name}${marker}${statusStr ? ": " + statusStr : ""}`;
-        if (ctxStr) line += ` \u00b7 ${ctxStr}`;
-        if (cwd) line += `\n  cwd: ${shortenPath(cwd)}`;
-        return line;
-      });
-      _ctx.ui.notify(
-        `Link: ${terminalName} (${role}) · ${visible.length} online\n${lines.join("\n")}`,
-        "info",
-      );
+      const details = captureTerminalList();
+      // Pi wraps info notices in dim, which can set SGR 2. A foreground alone won't clear it.
+      const text = _ctx.mode === "tui"
+        ? "\x1b[22m" + renderTerminalList(details, _ctx.ui.theme)
+        : renderTerminalList(details, "plain");
+      _ctx.ui.notify(text, "info");
     },
   });
 

@@ -14,7 +14,7 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ### Changed
 
-- **`link_list` highlights your terminal, active work, compaction holds and failed or interrupted runs in the TUI.** Context usage takes the warning color above 70% and the error color above 90%, based on the displayed percentage. The model still receives plain text.
+- **`/link` and `link_list` share the same TUI layout and colors.** They highlight your terminal, active work, compaction holds and failed or interrupted runs. Context usage takes the warning color above 70% and the error color above 90%, based on the displayed percentage. `/link` stays plain text outside the TUI, and the model still receives plain text from `link_list`.
 
 ### Fixed
 
