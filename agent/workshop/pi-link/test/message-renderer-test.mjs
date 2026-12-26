@@ -520,8 +520,8 @@ const OUTGOING = [
 // The complete string these renderers produce under the marking theme above: header,
 // target, then the preview on its own indented line. Comparing against this locks the
 // whole body, so appended or dropped text cannot hide inside a substring match.
-const expectedCall = (title, body) =>
-  `{toolTitle}${title}{accent}peer` + (body === null ? "" : `\n  {dim}${body}`);
+const expectedCall = (title, body, target = "peer") =>
+  `{toolTitle}${title}{accent}${target}` + (body === null ? "" : `\n  {dim}${body}`);
 
 // The role-marking theme above cannot express a reset, so it cannot see colour bleed at
 // all. The theme below preserves the installed foreground-select / foreground-reset
@@ -626,6 +626,9 @@ for (const { tool, key, title, partialBody } of OUTGOING) {
   // — streaming: missing and non-string arguments keep each tool's existing fallback —
   // Asserting the exact output, not merely that nothing threw: a changed placeholder or
   // a preview line invented for non-string input has to fail here.
+  const empty = callText(tool, {});
+  check(`8: ${tool} shows a placeholder before the target arrives`,
+    empty === expectedCall(title, partialBody, "..."), empty);
   for (const partial of [{ to: "peer" }, { to: "peer", [key]: 42 }, { to: "peer", [key]: null }]) {
     for (const state of [false, true]) {
       let rendered = null;
@@ -951,6 +954,25 @@ for (const { tool, key, title } of OUTGOING) {
     rows[1] === "  dim[• ]accent[me]muted[ (you)]  dim[idle (1h)]", rows[1]);
   check("11: peer with no status and a shortened cwd",
     rows[2] === "  dim[• ]text[peer]" && rows[3] === "    dim[cwd: ~/work]", rows.join("|"));
+
+  const isWin = process.platform === "win32";
+  const key = isWin ? "USERPROFILE" : "HOME";
+  const previous = process.env[key];
+  try {
+    process.env[key] = isWin ? "C:\\Users\\User\\" : "/home/user/";
+    const home = isWin ? "c:/users/user" : "/home/user";
+    const paths = renderList({
+      terminals: ["child", "sibling"],
+      cwds: { child: home + "/Project/", sibling: home + "2" },
+    });
+    check("11: home matching preserves the suffix's case and separator",
+      paths[2] === "    dim[cwd: ~/Project]", paths.join("|"));
+    check("11: home must match a whole path segment",
+      paths[4] === `    dim[cwd: ${home}2]`, paths.join("|"));
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
 
   for (const [status, expected] of [
     ["thinking (3s)", "success[thinking] dim[(3s)]"],

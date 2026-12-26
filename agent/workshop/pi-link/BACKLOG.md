@@ -24,8 +24,8 @@ Candidates are listed in priority order, ranked by real user and maintenance val
 rather than theoretical edge cases, external-host gaps, or speculative features
 (reprioritized after 0.7.0 and the Pi 1.7.0 / code-review pass). Their `BL-` numbers
 are stable identifiers, not ranks. Identifiers 12–23 come from the 0.6.1 review, which
-a second reviewer checked independently; BL-24 comes from the 0.7.0 review,
-and BL-25 from the Pi 1.8.0 API check.
+a second reviewer checked independently. BL-24 comes from the 0.7.0 review,
+BL-25 from the Pi 1.8.0 API check, and BL-26 from the post-0.7.2 review.
 
 "Isolated probe" below means the real `index.ts` loaded in memory against stubbed
 `ws`, `http` and Pi modules. No live Pi, hub, browser or real socket was used for any
@@ -356,6 +356,23 @@ be the friction.
 *Constraints:* this is ordering of the existing output. It is not `--status <group>`
 — a filter that was declined because the group is readable by eye — and it must not
 grow into one.
+
+### BL-26 — Duplicate status update after a local `/compact`
+
+**Priority:** 15 — low, optional. **Status:** Open.
+
+After a successful manual `/compact`, `session_compact` calls `setCompacting(false)`.
+Lowering the gate calls `syncCompactionStatus()`, which publishes the new status
+via `pushStatus()`. The handler then calls `pushStatus(true)`, sending an identical
+`status_update` a second time.
+
+*Constraint:* keep the context refresh. Automatic compaction raises no local gate,
+and a remote `link_compact` still holds its own gate at this point. Neither path
+can rely on a status transition to publish the new token count.
+
+*Revisit when:* changing `setCompacting` or `syncCompactionStatus` for another
+reason. Saving one local frame per manual compaction does not justify adding
+branches to the gate logic on its own.
 
 ## Decisions not to reopen without new evidence
 

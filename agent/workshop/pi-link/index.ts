@@ -44,7 +44,7 @@ const CONNECT_HANDSHAKE_TIMEOUT_MS = 5_000;
 const FLUSH_DELAY_MS = 200;
 const BATCH_MAX_ITEMS = 20;
 const BATCH_MAX_CHARS = 16_000;
-// Visual rows of an incoming message kept while Pi's global expansion is off.
+// Visual rows of an incoming message kept while collapsed.
 const PREVIEW_ROWS = 6;
 // Consumed by harnesses that hide extension tools by default (Oh My Pi);
 // ignored by Pi, whose ToolDefinition has no such field.
@@ -505,12 +505,15 @@ export default function (pi: ExtensionAPI) {
   }
 
   function shortenPath(cwd: string): string {
-    const home = os.homedir().replace(/\\/g, "/");
-    const normalized = cwd.replace(/\\/g, "/");
-    if (normalized === home) return "~";
-    if (normalized.startsWith(home + "/"))
-      return "~" + normalized.slice(home.length);
-    return normalized;
+    const clean = (path: string) => path.replace(/[/\\]+/g, "/").replace(/\/$/, "");
+    const home = clean(os.homedir());
+    const path = clean(cwd);
+    const win = process.platform === "win32";
+    const homeKey = win ? home.toLowerCase() : home;
+    const pathKey = win ? path.toLowerCase() : path;
+    if (pathKey === homeKey) return "~";
+    if (pathKey.startsWith(homeKey + "/")) return "~" + path.slice(home.length);
+    return cwd.replace(/\\/g, "/");
   }
 
   // ── Startup connect ──────────────────────────────────────────────────────
@@ -624,7 +627,7 @@ export default function (pi: ExtensionAPI) {
    * rescheduling, and strands the inbox with no release left.
    */
   function releaseInbox() {
-    if (!localCompacting && !compactRunning && inbox.length > 0) {
+    if (!compactionGated() && inbox.length > 0) {
       scheduleFlush(FLUSH_DELAY_MS);
     }
   }
@@ -1825,7 +1828,7 @@ export default function (pi: ExtensionAPI) {
           : dim("...");
       const text =
         theme.fg("toolTitle", theme.bold("link_send ")) +
-        theme.fg("accent", args.to) +
+        theme.fg("accent", typeof args.to === "string" ? args.to : "...") +
         "\n  " +
         preview;
       return new Text(text, 0, 0);
@@ -1905,7 +1908,7 @@ export default function (pi: ExtensionAPI) {
 
     renderCall(args, theme, context) {
       let text = theme.fg("toolTitle", theme.bold("link_compact "));
-      text += theme.fg("accent", String(args.to));
+      text += theme.fg("accent", typeof args.to === "string" ? args.to : "...");
       const dim = (t: string) => theme.fg("dim", t);
       if (typeof args.instructions === "string")
         text +=

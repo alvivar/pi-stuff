@@ -603,9 +603,9 @@ const STATUS_FIXTURE = {
   port: 9900,
   terminals: [
     { name: "archon@pi-link", role: "hub", status: "idle", sinceSeconds: 420,
-      cwd: "C:/work/proj", context: { tokens: 92000, window: 272000 } },
+      cwd: "C:/work/Project/", context: { tokens: 92000, window: 272000 } },
     { name: "fable@pi-link", role: "client", status: "compacting", sinceSeconds: 12,
-      cwd: "C:/work/proj", context: { tokens: null, window: 272000 } },
+      cwd: "C:/work2/Project", context: { tokens: null, window: 272000 } },
     { name: "ghost@pi-link", role: "client", context: null },
   ],
 };
@@ -698,6 +698,13 @@ runCase("J2c: payload order is preserved, hub first", () => {
     body[1].includes("fable@pi-link") &&
     body[2].includes("ghost@pi-link");
   return [ok, JSON.stringify(r.stdout)];
+});
+
+runCase("J2d: a trailing home separator keeps ~/ and matches only whole segments", () => {
+  const home = isWin ? { USERPROFILE: "c:\\Work\\" } : { HOME: "C:/work/" };
+  const r = run(["--status"], { ...atPort(okHub.port), ...home });
+  const ok = r.code === 0 && /~\/Project\s*$/m.test(r.stdout) && r.stdout.includes("C:/work2/Project");
+  return [ok, `exit ${r.code}, stdout=${JSON.stringify(r.stdout)}`];
 });
 
 expectExit("J3: no hub listening exits 2", ["--status"], 2, noHubText(deadHub.port), atPort(deadHub.port));
