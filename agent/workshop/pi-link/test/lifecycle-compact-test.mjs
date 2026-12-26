@@ -102,6 +102,7 @@ registerHooks({
 
 const piStub = await import("@earendil-works/pi-coding-agent");
 const wsStub = await import("ws");
+const httpStub = await import("node:http");
 const createExtension = (await import(INDEX_URL)).default;
 
 // ── Harness ─────────────────────────────────────────────────────────────────
@@ -203,7 +204,7 @@ async function boot(ctxOverrides = {}) {
   const welcome = client.sent.find((frame) => frame.type === "welcome");
   if (!welcome) throw new Error("hub did not welcome the fake client");
   const self = welcome.terminals.find((name) => name !== welcome.name);
-  return { api, ctx, client, frames: client.sent, self };
+  return { api, ctx, client, frames: client.sent, self, http: httpStub.httpServers[serverIndex] };
 }
 
 let pass = 0;
@@ -220,6 +221,16 @@ function check(label, ok, detail = "") {
 const frameOf = (frames, type) => frames.filter((f) => f.type === type);
 const statuses = (frames) => frameOf(frames, "status_update").map((f) => f.status.kind);
 const responses = (frames) => frameOf(frames, "compact_response");
+
+async function settleRun({ api, ctx }, stopReason, settled = {}) {
+  await api.emit("agent_start", {}, ctx);
+  await api.emit("agent_end", { messages: [
+    { role: "assistant", stopReason: "toolUse" },
+    { role: "toolResult" },
+    { role: "assistant", stopReason },
+  ] }, ctx);
+  await api.emit("agent_settled", settled, ctx);
+}
 
 // ── A. Compatibility floor ──────────────────────────────────────────────────
 
@@ -296,6 +307,7 @@ const compactRequest = ({ client, self }, id = "r1") =>
     compact: (options) => { calls++; complete = options.onComplete; },
   });
   const frames = hub.frames;
+  await settleRun(hub, "aborted"); // Still free to compact immediately.
   compactRequest(hub, "first");
   await tick();
   check("B5: idle + ungated -> one compact() call", calls === 1, `calls=${calls}`);
@@ -346,8 +358,8 @@ const compactRequest = ({ client, self }, id = "r1") =>
   const busyCtx = fakeCtx({ isIdle: () => false });
   await api.emit("agent_start", {}, busyCtx);
   frames.length = 0;
-  await api.emit("agent_settled", {}, busyCtx);
-  check("C3: settled while a newer run is active -> no idle", statuses(frames).length === 0, statuses(frames).join(","));
+  await api.emit("agent_settled", { aborted: true }, busyCtx);
+  check("C3: settled while a newer run is active -> no resting status", statuses(frames).length === 0, statuses(frames).join(","));
 }
 
 {
@@ -369,8 +381,10 @@ const compactRequest = ({ client, self }, id = "r1") =>
 }
 
 {
-  // Inbox delivery is untouched by the lifecycle change: a chat still lands.
-  const { api, client, self } = await boot();
+  // A provider error does not prevent a chat from starting the next turn.
+  const hub = await boot();
+  await settleRun(hub, "error");
+  const { api, client, self } = hub;
   client.receive({ type: "chat", from: "peer", to: self, content: "hello" });
   await new Promise((resolve) => setTimeout(resolve, 300));
   check(
@@ -379,6 +393,64 @@ const compactRequest = ({ client, self }, id = "r1") =>
       api.sentMessages[0].message.content.includes('From "peer"'),
     JSON.stringify(api.sentMessages),
   );
+}
+
+for (const [reason, settled, expected] of [
+  ["stop", {}, "idle"],
+  ["error", {}, "error"],
+  ["aborted", {}, "aborted"], // Pi 0.85.0: no settled flag
+  ["error", { aborted: true }, "aborted"], // Esc during retry backoff
+]) {
+  const hub = await boot();
+  await settleRun(hub, reason, settled);
+  const kinds = statuses(hub.frames);
+  check(`C6: ${reason} + ${JSON.stringify(settled)} settles as ${expected}`,
+    kinds.join(",") === `thinking,${expected}`, kinds.join(","));
+
+  let snapshot;
+  hub.http.handler({ method: "GET", url: "/status" }, {
+    writeHead() {},
+    end(body) { snapshot = JSON.parse(body); },
+  });
+  check(`C6: GET /status reports ${expected}`,
+    snapshot.terminals[0].status === expected, JSON.stringify(snapshot));
+}
+
+{
+  const { api, ctx, frames } = await boot();
+  for (const stopReason of ["error", "stop"]) {
+    await api.emit("agent_start", {}, ctx);
+    await api.emit("agent_end", { messages: [{ role: "assistant", stopReason }] }, ctx);
+  }
+  await api.emit("agent_settled", {}, ctx);
+  check("C7: a recovered retry stays thinking until it settles idle",
+    statuses(frames).join(",") === "thinking,idle", statuses(frames).join(","));
+}
+
+{
+  const hub = await boot();
+  await settleRun(hub, "error");
+  await settleRun(hub, "stop");
+  check("C8: a new run replaces the previous error without an intermediate idle",
+    statuses(hub.frames).join(",") === "thinking,error,thinking,idle", statuses(hub.frames).join(","));
+}
+
+for (const [event, payload] of [
+  ["session_compact", { reason: "manual" }],
+  ["session_tree", {}],
+]) {
+  const hub = await boot();
+  await settleRun(hub, "aborted");
+  const { api, ctx, frames } = hub;
+  if (event === "session_compact") await api.emit("session_before_compact", payload, ctx);
+  frames.length = 0;
+  await tick();
+  const resetAt = Date.now();
+  await api.emit(event, payload, ctx);
+  const updates = frameOf(frames, "status_update");
+  check(`C9: ${event} clears the outcome and publishes a fresh idle clock`,
+    updates.length > 0 && updates.every(({ status }) => status.kind === "idle" && status.since >= resetAt),
+    JSON.stringify(updates));
 }
 
 // Shut every booted instance down through the real lifecycle. The process exits
