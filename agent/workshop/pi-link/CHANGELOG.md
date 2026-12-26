@@ -6,6 +6,18 @@ This changelog is based on the git history from `2026-03-21` (initial commit) th
 
 ---
 
+## Unreleased
+
+### Added
+
+- **`link_list`, `/link` and `pi-link --status` now distinguish interrupted and failed runs from `idle`.** After any automatic retries, `aborted` marks an interrupted run and `error` a model or provider failure. Both leave the terminal free for messages and compaction.
+
+### Changed
+
+- **`link_list` highlights your terminal, active work, compaction holds and failed or interrupted runs in the TUI.** Context usage takes the warning color above 70% and the error color above 90%, based on the displayed percentage. The model still receives plain text.
+
+---
+
 ## 0.7.2 — 2026-12-07
 
 ### Fixed

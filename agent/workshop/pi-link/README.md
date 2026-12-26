@@ -171,26 +171,28 @@ Targets are pre-validated against the terminals in your group, so a definite typ
 
 Lists the connected terminals in your [group](#configuration), with status, working directory, context usage, and self-identification. Takes no parameters. Your own status and context are read when you run `link_list`; for other terminals, you see their most recently reported values, which may be slightly behind.
 
-Each terminal reports its current working directory on connect. `link_list` shows the full absolute path.
+Each terminal reports its working directory on connect. The plain-text result uses absolute paths; `link_list` in the TUI and `/link` shorten paths under your home directory to `~/...`.
 
 Each terminal also reports its LLM context usage, rendered as `45K/272K (17%)` — tokens used over the context window, with percent. Briefly after compaction it shows as `?/272K` until the next measured context value is available.
 
-Each terminal's status is derived automatically from Pi lifecycle events - agents can't set it manually. Four states:
+Pi lifecycle events determine each terminal's status. Agents cannot set it manually.
 
-| Status            | Meaning                                                                            |
-| ----------------- | ---------------------------------------------------------------------------------- |
-| `idle (2m)`       | Waiting for user input                                                             |
-| `thinking (3s)`   | Work Pi has not settled yet — the LLM call, plus any automatic retry or compaction |
-| `tool:bash (12s)` | The first still-active call, not a list                                            |
-| `compacting (8s)` | Incoming messages held for compaction                                             |
+| Status            | Meaning                                                                      |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `idle (2m)`       | Free, with no abort or error to report                                       |
+| `thinking (3s)`   | A run is in progress, including automatic retries and automatic compaction   |
+| `tool:bash (12s)` | The first tool call still running                                            |
+| `compacting (8s)` | Incoming messages are held for compaction                                    |
+| `aborted (5s)`    | The last run was interrupted, for example by pressing Esc                    |
+| `error (1m)`      | The last run ended with a model or provider error                            |
+
+`aborted` and `error` describe how the last run settled, after any automatic retries. Both leave the terminal free: a delivered `link_send` starts a turn and `link_compact` need not wait. Starting a run, completing a compaction or navigating the session tree resets the resting status to `idle`. A new run normally shows `thinking` right away.
 
 Pi can run tools in parallel, so `tool:<name>` names the first still-active call Pi reported — one call that really is still running, not a list of every concurrent one — and it advances only when that call ends, staying `tool:<name>` until the last one does.
 
 Both `/compact` and a `link_compact` request that has started can show `compacting` (one still waiting does not); automatic compaction shows `thinking`. While `compacting` is displayed, incoming messages are held. The state reports that hold, not proof that compaction is still running — see [Inbox](#inbox).
 
-Durations are computed at render time from a `since` timestamp - no timer traffic over the wire. Terminals that just joined with no status data yet render as blank, not fake idle.
-
-Working directories use full absolute paths in tool output. In the TUI (`/link`), paths are shortened to `~/...` when possible to keep the display compact.
+`link_list` computes durations from the `since` timestamp when you call it. No timer updates travel over the wire. A terminal that has not reported its status yet has a blank status, not `idle`.
 
 **Example output:**
 
@@ -445,7 +447,7 @@ Two of the terminals above, as the hub reports them:
 | `terminals` | Hub first, then clients sorted by name — never empty |
 | `terminals[].name` | Terminal name as the hub knows it |
 | `terminals[].role` | `hub` for the first entry, `client` for the rest |
-| `terminals[].status` | `idle`, `thinking`, `compacting`, or `tool:<name>` |
+| `terminals[].status` | `idle`, `thinking`, `compacting`, `aborted`, `error`, or `tool:<name>` |
 | `terminals[].sinceSeconds` | Whole seconds in that status, rounded — relative, so no clock agreement is needed |
 | `terminals[].cwd` | Working directory; **omitted** when the hub does not know it |
 | `terminals[].context` | **Always present**: `null` when there is no snapshot, otherwise `{ tokens, window }` |
@@ -658,6 +660,8 @@ Default names are random 4-character hex IDs: `t-a1b2`, `t-c3d4`, etc.
 | `role`                    | `"hub" \| "client" \| "disconnected"` | Current network role                                                                                                        |
 | `connectionAttempt`       | `record \| null`                      | The one establishment attempt in flight: its shared promise plus any pending socket/server. Object identity marks the owner |
 | `agentRunning`            | `boolean`                             | Between `agent_start` and `agent_settled` — not `agent_end`; drives status only                                             |
+| `lastStopReason`          | `string \| undefined`                 | Last assistant message's `stopReason` from the latest `agent_end`, if any                                                   |
+| `restingKind`             | `"idle" \| "aborted" \| "error"`      | Status shown when no compaction gate, tool call or agent run takes precedence; initially `idle`                             |
 | `compactRunning`          | `boolean`                             | Whether a running remote request holds this terminal's delivery gate                                                        |
 | `remoteCompact`           | `object \| null`                      | The one remote request this terminal holds, waiting or running, until it is answered                                        |
 | `compactWaitTimer`        | `Timer \| undefined`                  | Next check whether the held remote request can start; set exactly while it waits                                            |
@@ -701,17 +705,17 @@ The `manuallyDisconnected` flag distinguishes user-initiated disconnects (`/link
 
 ### Agent Lifecycle Integration
 
-The extension hooks into Pi's agent lifecycle events:
+`deriveStatus()` gives `compacting` precedence over `tool:<name>`, then `thinking`, then `restingKind`. These events update the underlying state:
 
-- **`agent_start`** → Sets `agentRunning = true`, which drives status. Clears the local compaction gate (`localCompacting`, never a remote request's `compactRunning`) - safe only under the current deployment, not by Pi alone: Pi refuses to start an ordinary prompt during a manual compaction, and pi-link holds back the one delivery path that refusal does not cover, so nothing can start a run mid-compaction. Another extension starting a turn during one would void that. Status normally becomes `thinking`.
-- **`agent_end`** → Drops any tool calls still recorded, so an unmatched one falls back to `thinking` instead of staying pinned. It deliberately does **not** end the run: Pi may still retry, compact automatically, or drain a queued continuation, so the status stays `thinking`.
-- **`agent_settled`** → The authoritative end of a run: Pi emits it once no retry, compaction or queued continuation is left. Status becomes `idle` — unless the event's context reports Pi busy again, which means another extension started a new run during settlement, and that newer run keeps reporting `thinking`.
+- **`agent_start`** → Sets `agentRunning = true`, resets `restingKind` to `idle` and clears `lastStopReason`. Clears the local compaction gate (`localCompacting`, never a remote request's `compactRunning`) - safe only under the current deployment, not by Pi alone: Pi refuses to start an ordinary prompt during a manual compaction, and pi-link holds back the one delivery path that refusal does not cover, so nothing can start a run mid-compaction. Another extension starting a turn during one would void that. Status normally becomes `thinking`.
+- **`agent_end`** → Replaces `lastStopReason` with the `stopReason` of this attempt's last assistant message, or `undefined` if there was none. Clears any remaining tool calls but leaves `agentRunning` set: Pi may still retry, compact automatically or drain a queued continuation. A successful retry replaces an earlier error before peers see it.
+- **`agent_settled`** → If `settledCtx.isIdle()` is false, leaves the newer run alone. Otherwise clears `agentRunning` and sets `restingKind`. An abort takes precedence: `event.aborted === true` (including Esc during retry backoff on Pi 1.1.0 or later) or `lastStopReason === "aborted"` gives `aborted`. Otherwise `lastStopReason === "error"` gives `error`, and any other result gives `idle`.
 - **`tool_execution_start`** → Records that call. It is displayed unless an earlier call is still running.
 - **`tool_execution_end`** → Drops that one call. The display stays `tool:<name>` while other calls remain, moves to the next call when the displayed one ends, and returns to `thinking` after the last one while the agent run continues.
 - **`session_before_compact`** → For a manual compaction, raises the gate that holds inbox delivery. Automatic (threshold/overflow) compaction is left alone: it runs inside the agent run, where Pi already queues and drains steered messages itself.
-- **`session_compact`** → Clears the local compaction gate and force-pushes a `status_update` so peers see the new (post-compaction) context usage immediately.
+- **`session_compact`** → Resets `restingKind` to `idle` before clearing the local compaction gate, then force-pushes a `status_update` with the new context usage.
 - **`model_select`** → Force-pushes a `status_update`: the context window, and so the usage percentage, belongs to the model.
-- **`session_tree`** → Ends a remote request still waiting here, answering `tree_navigated`, and force-pushes a `status_update`: context usage belongs to the active branch.
+- **`session_tree`** → Answers a waiting remote request with `tree_navigated`, resets `restingKind` to `idle` and force-pushes a `status_update` for the active branch.
 - **`session_shutdown`** → Full cleanup via `cleanup()`: closes all sockets, ends tracking of outstanding compact requests, drops a remote request still waiting here, drops the inbox (their outcomes included), cancels its flush and local idle check so no turn is started, and disposes the extension.
 
 The five agent and tool handlers — `agent_start`, `agent_end`, `agent_settled` (when Pi still reports the session idle), `tool_execution_start` and `tool_execution_end` — each recompute the status and hand it to `pushStatus()`, which publishes only when the display identity changed since the last publish: a second concurrent tool starting behind the one already shown is silent, and so is a mutation that leaves a raised compaction gate on display. The session handlers keep the separate paths described in their own bullets, and `session_shutdown` cleans up rather than pushing. `disconnect()` is the only thing that clears the stored baseline, and `pushStatus()` returns immediately while the terminal is disconnected, so handler events in that interval restore nothing; once connected again, either a client's forced `welcome` push or the first of those ordinary handler events restores it. `session_compact`, `model_select` and `session_tree` always push, whether the identity changed or not — including while a remote request's gate still holds the displayed identity.
@@ -757,6 +761,10 @@ A remote compaction reports its error through `onError`, which runs `finish()`, 
 Neither the gate nor the requester's wait has a deadline. Aborting the call before the request goes out leaves the target untouched; once it is sent, the request belongs to the extension rather than the call, so a later abort changes nothing — there is no remote cancel, and the target's compaction, once started, runs to its own end.
 
 ### Rendering
+
+In the TUI, `link_list` reserves `accent` for your terminal name. The role, count and `(you)` marker are `muted`. Status labels use `success` for `thinking` and `tool:<name>`, `warning` for `compacting` and `aborted`, and `error` for `error`. `idle` and all durations are `dim`.
+
+`link_list` applies the context thresholds from Pi's footer to the rounded whole percentage it displays: `warning` above 70%, `error` above 90%, otherwise `dim`. Unknown usage is also `dim`. Colors do not change the plain text the model receives.
 
 Delivered link batches render with a styled `⚡` prefix using the theme's accent color, followed by the batch's own `[Link: N message(s) received]` header; a message restored from an older session that carries a sender keeps it as `⚡ [<sender>]`. In batches, sender attribution lives in the `From "name":` blocks inside the message body, not in the prefix, and a `link_compact` outcome line has no sender. The link status text in Pi's footer uses `theme.fg("dim", ...)` to match Pi's standard footer styling.
 

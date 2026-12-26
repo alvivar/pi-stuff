@@ -1679,7 +1679,7 @@ export default function (pi: ExtensionAPI) {
     if (!settledCtx.isIdle()) return;
     const before = statusIdentity(deriveStatus());
     agentRunning = false;
-    // Pi 1.x also reports Esc during retry backoff; 0.85.0 has only the message.
+    // Pi 1.1.0+ also reports Esc during retry backoff; 0.85.0 has only the message.
     if ((event as { aborted?: boolean }).aborted === true || lastStopReason === "aborted") {
       restingKind = "aborted";
     } else {
