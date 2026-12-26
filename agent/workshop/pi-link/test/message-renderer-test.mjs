@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 
-// Behavior tests for this extension's two rendering seams: the incoming-message
-// renderer (collapsed messages keep the first six *visual* rows and gain a hint;
-// expanded ones render exactly as before) and the outgoing link_send / link_compact
-// tool-call renderers (collapsed to a normalized 60-character preview, expanded to the
-// original text).
+// Behavior tests for the incoming-message renderer (collapsed messages keep the
+// first six *visual* rows and gain a hint; expanded ones render exactly as before),
+// the outgoing link_send / link_compact tool-call renderers (collapsed to a normalized
+// 60-character preview, expanded to the original text), and link_list result colors.
 //
 // The renderer registered by the real extension is captured and called directly.
 // Pi's `Text` is stubbed with a controlled component whose `render(width)` returns
@@ -929,6 +928,61 @@ for (const { tool, key, title } of OUTGOING) {
     ansi.includes(`${DIM})`), JSON.stringify(ansi));
   check(`10: ${tool} strands no punctuation beyond the fallback's reset when unbound`,
     !ansi.includes(`${RESET})`), JSON.stringify(ansi));
+}
+
+// ── 11. link_list: semantic colors on the saved result ──────────────────────
+
+{
+  // Mark both ends of each span, so spaces, punctuation and bold are observable.
+  const listTheme = {
+    fg: (role, text) => `${role}[${text}]`,
+    bold: (text) => `bold[${text}]`,
+  };
+  const renderList = (details) => tools.get("link_list").renderResult(
+    { content: [{ type: "text", text: "Not connected" }], details }, {}, listTheme,
+  ).render(200);
+  const rows = renderList({
+    role: "hub", self: "me", terminals: ["me", "peer"],
+    statuses: { me: "idle (1h)" }, cwds: { peer: join(homedir(), "work") },
+  });
+  check("11: header reserves accent for the self name",
+    rows[0] === "toolTitle[bold[link ]]muted[(hub) · 2 terminals]", rows[0]);
+  check("11: self marker and idle status",
+    rows[1] === "  dim[• ]accent[me]muted[ (you)]  dim[idle (1h)]", rows[1]);
+  check("11: peer with no status and a shortened cwd",
+    rows[2] === "  dim[• ]text[peer]" && rows[3] === "    dim[cwd: ~/work]", rows.join("|"));
+
+  for (const [status, expected] of [
+    ["thinking (3s)", "success[thinking] dim[(3s)]"],
+    ["tool:read (2m)", "success[tool:read] dim[(2m)]"],
+    ["compacting (1s)", "warning[compacting] dim[(1s)]"],
+    ["aborted (7m)", "warning[aborted] dim[(7m)]"],
+    ["error (4h)", "error[error] dim[(4h)]"],
+    ["aborted", "warning[aborted]"],
+    ["other", "success[other]"],
+    ["", ""],
+  ]) {
+    const [, row] = renderList({ terminals: ["peer"], statuses: { peer: status } });
+    check(`11: status ${JSON.stringify(status)}`,
+      row === "  dim[• ]text[peer]" + (expected ? "  " + expected : ""), row);
+  }
+
+  // 70.4% and 90.4% must not change color before the displayed number does.
+  for (const [tokens, expected] of [
+    [null, "dim[?/1K]"],
+    [704, "dim[704/1K (70%)]"],
+    [706, "warning[706/1K (71%)]"],
+    [904, "warning[904/1K (90%)]"],
+    [906, "error[906/1K (91%)]"],
+  ]) {
+    const [, row] = renderList({ terminals: ["peer"], contexts: { peer: { tokens, contextWindow: 1000 } } });
+    check(`11: context ${tokens} keeps the separator dim`, row === `  dim[• ]text[peer]dim[  · ]${expected}`, row);
+  }
+  // Replaying JSON restores Object.prototype, even on originally null-prototype maps.
+  const saved = renderList({ terminals: ["constructor"], statuses: {}, contexts: {}, cwds: {} });
+  check("11: an unreported peer value is not an inherited property",
+    saved[1] === "  dim[• ]text[constructor]" && saved.length === 2, saved.join("|"));
+  check("11: missing terminals keeps the plain-text fallback", renderList({}).join("\n") === "Not connected");
 }
 
 console.log(`\n\nPassed: ${pass}`);

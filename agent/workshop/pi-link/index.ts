@@ -478,12 +478,15 @@ export default function (pi: ExtensionAPI) {
     return `${n}`;
   }
 
-  function formatContext(c: ContextSnapshot | null | undefined): string {
-    if (!c) return "";
+  function contextDisplay(c: ContextSnapshot) {
     const window = formatTokens(c.contextWindow);
-    if (c.tokens === null) return `?/${window}`;
+    if (c.tokens === null) return { text: `?/${window}`, percent: null };
     const percent = Math.round((c.tokens / c.contextWindow) * 100);
-    return `${formatTokens(c.tokens)}/${window} (${percent}%)`;
+    return { text: `${formatTokens(c.tokens)}/${window} (${percent}%)`, percent };
+  }
+
+  function formatContext(c: ContextSnapshot | null | undefined): string {
+    return c ? contextDisplay(c).text : "";
   }
 
   function getStatusFor(name: string): LinkStatus | null {
@@ -1976,21 +1979,40 @@ export default function (pi: ExtensionAPI) {
         return new Text(txt?.type === "text" ? txt.text : "", 0, 0);
       }
 
-      let text = theme.fg("toolTitle", theme.bold("link "));
-      text += theme.fg("muted", `(${details.role}) `);
+      // JSON reloads the maps with Object.prototype; names like "constructor" are valid.
+      function entry<T>(map: Record<string, T> | undefined, name: string) {
+        return map && Object.hasOwn(map, name) ? map[name] : undefined;
+      }
+
+      // Saved results carry the formatted status, not a structured LinkStatus.
+      function renderStatus(status: string) {
+        const duration = status.match(/ (\([^()]+\))$/);
+        const label = duration ? status.slice(0, duration.index) : status;
+        if (label === "idle") return theme.fg("dim", status);
+        const color = label === "error" ? "error"
+          : label === "compacting" || label === "aborted" ? "warning"
+          : "success";
+        return theme.fg(color, label) + (duration ? " " + theme.fg("dim", duration[1]) : "");
+      }
+
       const count = details.terminals.length;
-      text += theme.fg("accent", `${count} terminal${count !== 1 ? "s" : ""}`);
+      let text = theme.fg("toolTitle", theme.bold("link "));
+      text += theme.fg("muted", `(${details.role}) · ${count} terminal${count !== 1 ? "s" : ""}`);
       for (const name of details.terminals) {
-        const isSelf = name === details.self;
-        const status = details.statuses?.[name] ?? "";
-        const cwd = details.cwds?.[name];
-        const ctxStr = formatContext(details.contexts?.[name]);
-        const nameStr = isSelf ? `\u2022 ${name} (you)` : `\u2022 ${name}`;
-        text +=
-          "\n  " +
-          (isSelf ? theme.fg("accent", nameStr) : theme.fg("text", nameStr)) +
-          (status ? "  " + theme.fg("dim", status) : "") +
-          (ctxStr ? theme.fg("dim", "  \u00b7 " + ctxStr) : "");
+        text += "\n  " + theme.fg("dim", "• ");
+        text += name === details.self
+          ? theme.fg("accent", name) + theme.fg("muted", " (you)")
+          : theme.fg("text", name);
+
+        const status = entry(details.statuses, name);
+        if (status) text += "  " + renderStatus(status);
+        const context = entry(details.contexts, name);
+        if (context) {
+          const { text: ctxStr, percent } = contextDisplay(context);
+          const color = percent === null || percent <= 70 ? "dim" : percent <= 90 ? "warning" : "error";
+          text += theme.fg("dim", "  · ") + theme.fg(color, ctxStr);
+        }
+        const cwd = entry(details.cwds, name);
         if (cwd) text += "\n    " + theme.fg("dim", `cwd: ${shortenPath(cwd)}`);
       }
       return new Text(text, 0, 0);
